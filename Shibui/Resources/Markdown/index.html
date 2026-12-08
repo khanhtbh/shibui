@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'unsafe-inline' 'self' file:; img-src data:; font-src 'self' file:; connect-src 'none'; media-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<style>
+:root { color-scheme: light dark; font: 15px/1.65 -apple-system, sans-serif; }
+body { margin: 0; padding: 24px; overflow-wrap: anywhere; background: var(--background, #f3f4fa); color: var(--foreground, #242735); }
+h1, h2, h3 { line-height: 1.25; }
+pre { overflow: auto; padding: 12px; border-radius: 8px; background: var(--surface, #e5e7f3); }
+code { font-family: ui-monospace, monospace; font-size: .9em; }
+blockquote { margin-inline: 0; padding-left: 16px; border-left: 3px solid var(--accent, #5455b8); }
+table { border-collapse: collapse; } th, td { padding: 6px 10px; border: 1px solid #8886; }
+.diagram { --pele-bg:var(--background); --pele-fg:var(--foreground); --pele-line:var(--accent); --pele-border:var(--accent); --pele-accent:var(--accent); --pele-surface:var(--surface); --pele-surface-alt:var(--background); --pele-radius:8px; --pele-font:inherit; background: var(--background, #f3f4fa); border-radius: 8px; padding: 12px; overflow: auto; }
+.diagram path { stroke-linejoin: round; stroke-linecap: round; }
+.diagram svg { max-width: 100%; height: auto; }
+.diagram-error { white-space: pre-wrap; font: .85em ui-monospace, monospace; padding: 8px 12px; border-radius: 8px; border: 1px solid #d9822b; color: light-dark(#8a4b08, #ffb366); }
+div.math { overflow-x: auto; margin: 1em 0; }
+li:has(> .task, > p > .task) { list-style: none; } .task { margin-left: -1.3em; display: inline-block; width: 1.3em; }
+</style>
+<link rel="stylesheet" href="Temml-Local.css">
+<script defer src="renderer.js"></script>
+<script defer src="parquet.js"></script>
+</head>
+<body><main id="content" aria-label="Markdown preview"></main></body>
+</html>

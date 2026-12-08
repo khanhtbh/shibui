@@ -1,0 +1,69 @@
+{
+  "name": "Nord",
+  "light": {
+    "editor": "#ECEFF4",
+    "text": "#2E3440",
+    "accent": "#5E81AC",
+    "surface": "#D8DEE9",
+    "syntax": {
+      "keyword": "#5E81AC",
+      "string": "#496B35",
+      "number": "#815780",
+      "type": "#397A78",
+      "attribute": "#965A37",
+      "call": "#356C83",
+      "comment": "#4C566A"
+    },
+    "ansi": [
+      "#3B4252",
+      "#BF616A",
+      "#496B35",
+      "#8A6D1E",
+      "#5E81AC",
+      "#815780",
+      "#397A78",
+      "#D8DEE9",
+      "#4C566A",
+      "#BF616A",
+      "#496B35",
+      "#8A6D1E",
+      "#5E81AC",
+      "#815780",
+      "#356C83",
+      "#E5E9F0"
+    ]
+  },
+  "dark": {
+    "editor": "#2E3440",
+    "text": "#ECEFF4",
+    "accent": "#88C0D0",
+    "surface": "#434C5E",
+    "syntax": {
+      "keyword": "#81A1C1",
+      "string": "#A3BE8C",
+      "number": "#B48EAD",
+      "type": "#8FBCBB",
+      "attribute": "#D08770",
+      "call": "#88C0D0",
+      "comment": "#8290A8"
+    },
+    "ansi": [
+      "#3B4252",
+      "#BF616A",
+      "#A3BE8C",
+      "#EBCB8B",
+      "#81A1C1",
+      "#B48EAD",
+      "#88C0D0",
+      "#E5E9F0",
+      "#4C566A",
+      "#BF616A",
+      "#A3BE8C",
+      "#EBCB8B",
+      "#81A1C1",
+      "#B48EAD",
+      "#8FBCBB",
+      "#ECEFF4"
+    ]
+  }
+}

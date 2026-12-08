@@ -1,0 +1,69 @@
+{
+  "name": "Catppuccin",
+  "light": {
+    "editor": "#EFF1F5",
+    "text": "#4C4F69",
+    "accent": "#8839EF",
+    "surface": "#CCD0DA",
+    "syntax": {
+      "keyword": "#8839EF",
+      "string": "#40A02B",
+      "number": "#FE640B",
+      "type": "#DF8E1D",
+      "attribute": "#EA76CB",
+      "call": "#1E66F5",
+      "comment": "#6C6F85"
+    },
+    "ansi": [
+      "#5C5F77",
+      "#D20F39",
+      "#40A02B",
+      "#DF8E1D",
+      "#1E66F5",
+      "#EA76CB",
+      "#179299",
+      "#ACB0BE",
+      "#6C6F85",
+      "#D20F39",
+      "#40A02B",
+      "#DF8E1D",
+      "#1E66F5",
+      "#EA76CB",
+      "#179299",
+      "#BCC0CC"
+    ]
+  },
+  "dark": {
+    "editor": "#1E1E2E",
+    "text": "#CDD6F4",
+    "accent": "#CBA6F7",
+    "surface": "#313244",
+    "syntax": {
+      "keyword": "#CBA6F7",
+      "string": "#A6E3A1",
+      "number": "#FAB387",
+      "type": "#F9E2AF",
+      "attribute": "#F5C2E7",
+      "call": "#89B4FA",
+      "comment": "#9399B2"
+    },
+    "ansi": [
+      "#45475A",
+      "#F38BA8",
+      "#A6E3A1",
+      "#F9E2AF",
+      "#89B4FA",
+      "#F5C2E7",
+      "#94E2D5",
+      "#BAC2DE",
+      "#585B70",
+      "#F38BA8",
+      "#A6E3A1",
+      "#F9E2AF",
+      "#89B4FA",
+      "#F5C2E7",
+      "#94E2D5",
+      "#A6ADC8"
+    ]
+  }
+}

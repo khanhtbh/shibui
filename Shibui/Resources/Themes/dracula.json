@@ -1,0 +1,69 @@
+{
+  "name": "Dracula",
+  "light": {
+    "editor": "#FFFBEB",
+    "text": "#1F1F1F",
+    "accent": "#644AC9",
+    "surface": "#CFCFDE",
+    "syntax": {
+      "keyword": "#A3144D",
+      "string": "#846E15",
+      "number": "#644AC9",
+      "type": "#036A96",
+      "attribute": "#A34D14",
+      "call": "#14710A",
+      "comment": "#6C664B"
+    },
+    "ansi": [
+      "#1F1F1F",
+      "#CB3A2A",
+      "#14710A",
+      "#846E15",
+      "#644AC9",
+      "#A3144D",
+      "#036A96",
+      "#CFCFDE",
+      "#6C664B",
+      "#D74C3D",
+      "#198D0C",
+      "#9E841A",
+      "#7862D0",
+      "#BF185A",
+      "#047FB4",
+      "#FFFBEB"
+    ]
+  },
+  "dark": {
+    "editor": "#282A36",
+    "text": "#F8F8F2",
+    "accent": "#BD93F9",
+    "surface": "#44475A",
+    "syntax": {
+      "keyword": "#FF79C6",
+      "string": "#F1FA8C",
+      "number": "#BD93F9",
+      "type": "#8BE9FD",
+      "attribute": "#FFB86C",
+      "call": "#50FA7B",
+      "comment": "#6272A4"
+    },
+    "ansi": [
+      "#21222C",
+      "#FF5555",
+      "#50FA7B",
+      "#F1FA8C",
+      "#BD93F9",
+      "#FF79C6",
+      "#8BE9FD",
+      "#F8F8F2",
+      "#6272A4",
+      "#FF6E6E",
+      "#69FF94",
+      "#FFFFA5",
+      "#D6ACFF",
+      "#FF92DF",
+      "#A4FFFF",
+      "#FFFFFF"
+    ]
+  }
+}

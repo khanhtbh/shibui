@@ -1,0 +1,11 @@
+{
+	"mcpServers": {
+		"xcrun": {
+			"type": "stdio",
+			"command": "xcrun",
+			"args": [
+				"mcpbridge"
+			]
+		}
+	}
+}

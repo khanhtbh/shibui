@@ -1,0 +1,69 @@
+{
+  "name": "Tokyo Night",
+  "light": {
+    "editor": "#E1E2E7",
+    "text": "#3760BF",
+    "accent": "#2E7DE9",
+    "surface": "#D0D5E3",
+    "syntax": {
+      "keyword": "#9854F1",
+      "string": "#587539",
+      "number": "#B15C00",
+      "type": "#007197",
+      "attribute": "#118C74",
+      "call": "#2E7DE9",
+      "comment": "#68709A"
+    },
+    "ansi": [
+      "#3760BF",
+      "#F52A65",
+      "#587539",
+      "#8C6C3E",
+      "#2E7DE9",
+      "#9854F1",
+      "#007197",
+      "#6172B0",
+      "#A1A6C5",
+      "#F52A65",
+      "#587539",
+      "#8C6C3E",
+      "#2E7DE9",
+      "#9854F1",
+      "#007197",
+      "#E9E9ED"
+    ]
+  },
+  "dark": {
+    "editor": "#1A1B26",
+    "text": "#C0CAF5",
+    "accent": "#7AA2F7",
+    "surface": "#292E42",
+    "syntax": {
+      "keyword": "#BB9AF7",
+      "string": "#9ECE6A",
+      "number": "#FF9E64",
+      "type": "#2AC3DE",
+      "attribute": "#73DACA",
+      "call": "#7AA2F7",
+      "comment": "#737AA2"
+    },
+    "ansi": [
+      "#15161E",
+      "#F7768E",
+      "#9ECE6A",
+      "#E0AF68",
+      "#7AA2F7",
+      "#BB9AF7",
+      "#7DCFFF",
+      "#A9B1D6",
+      "#414868",
+      "#F7768E",
+      "#9ECE6A",
+      "#E0AF68",
+      "#7AA2F7",
+      "#BB9AF7",
+      "#7DCFFF",
+      "#C0CAF5"
+    ]
+  }
+}

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Remote https images are the only network access: draw.io's stencils, shapes and fonts load from the bundle. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'unsafe-inline' 'self' file:; img-src data: blob: https:; font-src data:; connect-src 'none'; media-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<style>
+html, body { margin: 0; min-height: 100%; background: #fff; color-scheme: light; }
+#content { padding: 16px; }
+.drawio-error { white-space: pre-wrap; font: 13px ui-monospace, monospace; color: #8a4b08; }
+</style>
+<script src="drawio.js"></script>
+<script src="drawio-viewer.min.js"></script>
+<script src="drawio-stencils.min.js"></script>
+</head>
+<body><main id="content" aria-label="draw.io preview"></main></body>
+</html>
