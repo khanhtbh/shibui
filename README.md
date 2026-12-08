@@ -4,6 +4,17 @@
 
 A native macOS code reader and editor with syntax highlighting and an integrated multi-tab terminal. The app starts empty; opening source does not start a compiler, agent observer or background language server.
 
+- Lightweight: no indexer, language server or project-file parsing. Open a folder and read.
+- Syntax highlighting for Swift, Python, TypeScript, Rust, C/C++ and more, with a code map, sticky scope headers and multiple cursors.
+- Terminal tabs in the same window as your documents.
+- Git badges, gutter change marks, hunk stage/discard and a Changes view.
+- Offline previews: Markdown (with Mermaid and math), draw.io, CSV, Parquet, HTML/SVG and images.
+- Ten themes, translucent window chrome, light and dark.
+
+| Editor | Terminal |
+|---|---|
+| ![Editor with code map](docs/screenshots/code-tab.png) | ![Terminal tab](docs/screenshots/terminal-tab.png) |
+
 ## Read and edit
 
 - File/folder navigation only, compact left-aligned tabs, per-document undo and scroll state. No Xcode/project metadata or manifest parsing; project bundles are ordinary directories.
@@ -52,14 +63,31 @@ Original blue-violet code-chevrons/caret artwork is bundled as an ICNS with stan
 
 ## Build and test
 
-Requires macOS 14+ and Xcode with Swift 6.2+ (SwiftTerm requirement). Verified locally with Swift 6.4.2/macOS 27.2.1. SwiftTerm is MIT-licensed and pinned in the Xcode package lock; Xcode may request approval of its build-info plugin. No plugin validation bypass is configured.
+**Requirements:** macOS 14+ and Xcode with Swift 6.2+ (SwiftTerm requirement). Verified locally with Swift 6.4.2/macOS 27.2.1. SwiftTerm is MIT-licensed and pinned in the Xcode package lock. Xcode may ask you to approve its build-info plugin; no plugin validation bypass is configured.
+
+1. Clone and enter the repo:
+   ```bash
+   git clone git@github.com:khanhtbh/shibui.git && cd shibui
+   ```
+2. Run the tests:
+   ```bash
+   xcodebuild -project Shibui.xcodeproj -scheme Shibui \
+     -destination 'platform=macOS,arch=arm64' \
+     -derivedDataPath .build/shibui test -quiet
+   ```
+3. Build a Release app into `dist/` and launch it:
+   ```bash
+   bash scripts/package-app.sh
+   open dist/Shibui.app
+   ```
+   To install it, copy `dist/Shibui.app` to `/Applications`.
+
+You can also open `Shibui.xcodeproj` in Xcode and run the **Shibui** scheme (⌘R).
+
+**Preview renderer (optional).** The bundled Markdown/Parquet renderer in `Shibui/Resources/Markdown/` is committed prebuilt. Rebuild it only if you change `Renderer/`. This needs Node.js:
 
 ```bash
-xcodebuild -project Shibui.xcodeproj -scheme Shibui \
-  -destination 'platform=macOS,arch=arm64' \
-  -derivedDataPath .build/shibui test -quiet
-bash scripts/package-app.sh
-open dist/Shibui.app
+cd Renderer && npm ci && npm run build
 ```
 
 Design baseline (commit `89190a0`): [design documentation](docs/design/README.md). Changes since the baseline: [current-change](docs/current-change.md).
