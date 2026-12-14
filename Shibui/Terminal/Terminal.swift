@@ -33,7 +33,8 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     /// Cmd-click on `path:line:column` in the output opens it in the editor instead of an external app.
     var onOpenFile: ((URL, Int, Int) -> Void)?
     /// Relative links resolve here: the start directory, then the shell's OSC 7 directory when it reports one.
-    @ObservationIgnored fileprivate var linkBase = URL(fileURLWithPath: "/")
+    /// Splits inherit the starting directory, not the shell's later OSC 7 reports.
+    var linkBase = URL(fileURLWithPath: "/")
 
     @ObservationIgnored private var view: LocalProcessTerminalView?
     @ObservationIgnored private var policy: TerminalPolicy?
@@ -208,6 +209,24 @@ private final class TerminalPolicy: TerminalViewDelegate {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         registerForDraggedTypes([.fileURL])
+    }
+
+    // Right-click context menu. SwiftTerm has none of its own, so AppKit falls through
+    // here with an empty menu; give one: Copy (when selected), Paste, Select All.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard currentMouseMode == .off else { return nil }
+        let menu = NSMenu()
+        let copy = NSMenuItem(title: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
+        copy.target = self
+        copy.isEnabled = selectionActive
+        menu.addItem(copy)
+        let paste = NSMenuItem(title: "Paste", action: #selector(paste(_:)), keyEquivalent: "")
+        paste.target = self
+        menu.addItem(paste)
+        let selectAll = NSMenuItem(title: "Select All", action: #selector(selectAll(_:)), keyEquivalent: "")
+        selectAll.target = self
+        menu.addItem(selectAll)
+        return menu
     }
 
     private static func urls(_ info: NSDraggingInfo) -> [URL] {

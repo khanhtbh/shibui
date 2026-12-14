@@ -233,9 +233,9 @@ struct WorkspaceView: View {
                                 .accessibilityLabel("All open tabs")
                         }
                         Menu {
-                            Button("New File") { workspace.newDocument() }
-                            Button("New Terminal Tab") { workspace.openTerminal() }
-                            Button("Changes") { workspace.openChanges() }
+                            Button("New File") { Task { @MainActor in workspace.newDocument() } }
+                            Button("New Terminal Tab") { Task { @MainActor in workspace.openTerminal() } }
+                            Button("Changes") { Task { @MainActor in workspace.openChanges() } }
                         } label: {
                             Image(systemName: "plus")
                         }

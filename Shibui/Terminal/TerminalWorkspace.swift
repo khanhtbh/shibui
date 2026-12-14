@@ -1,18 +1,27 @@
 import AppKit
 import SwiftUI
 
+enum SplitDirection: String, CaseIterable, Identifiable {
+    case left, right, up, down
+    var id: Self { self }
+    var isHorizontal: Bool { self == .left || self == .right }
+    var label: String { rawValue.capitalized }
+    var firstTitle: String { self == .left || self == .up ? "Right" : "Left" }
+    var secondTitle: String { self == .left || self == .up ? "Left" : "Right" }
+}
+
 @MainActor @Observable final class TerminalTab: Identifiable {
     let id = UUID()
     var title: String
     let directory: URL
     fileprivate(set) var session = TerminalSession()
-    fileprivate(set) var splitSession: TerminalSession?
+    fileprivate(set) var splits: [(session: TerminalSession, direction: SplitDirection)] = []
     fileprivate(set) var isClosing = false
-    private(set) var focusedRight = false
+    private(set) var focusedIndex = 0
     private(set) var focusRequest = UUID()
 
-    var sessions: [TerminalSession] { [session] + (splitSession.map { [$0] } ?? []) }
-    var focusedSession: TerminalSession { focusedRight ? splitSession ?? session : session }
+    var sessions: [TerminalSession] { [session] + splits.map(\.session) }
+    var focusedSession: TerminalSession { sessions[min(focusedIndex, sessions.count - 1)] }
 
     fileprivate func observeFocus(of pane: TerminalSession) {
         pane.onFocus = { [weak self, weak pane] in
@@ -22,8 +31,8 @@ import SwiftUI
     }
 
     private func didFocus(_ pane: TerminalSession) {
-        let right = pane === splitSession
-        if focusedRight != right { focusedRight = right }
+        let index = sessions.firstIndex(where: { $0 === pane }) ?? 0
+        if focusedIndex != index { focusedIndex = index }
     }
 
     func requestFocus(_ pane: TerminalSession) {
@@ -70,9 +79,9 @@ import SwiftUI
         tab.requestFocus(tab.focusedSession)
     }
 
-    func split(_ tab: TerminalTab) {
+    func split(_ tab: TerminalTab, direction: SplitDirection = .right) {
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-        do { try addSplit(to: tab, executable: URL(fileURLWithPath: shell), arguments: ["-l"]) }
+        do { try addSplit(to: tab, executable: URL(fileURLWithPath: shell), arguments: ["-l"], direction: direction) }
         catch { self.error = error.localizedDescription }
     }
 
@@ -86,13 +95,15 @@ import SwiftUI
         } catch { self.error = error.localizedDescription }
     }
 
-    func addSplit(to tab: TerminalTab, executable: URL, arguments: [String]) throws {
-        guard tabs.contains(where: { $0 === tab }), !tab.isClosing, tab.splitSession == nil else { return }
+    func addSplit(to tab: TerminalTab, executable: URL, arguments: [String], direction: SplitDirection = .right) throws {
+        guard tabs.contains(where: { $0 === tab }), !tab.isClosing else { return }
         let session = TerminalSession()
         session.onOpenFile = openFile
-        try session.start(executable: executable, arguments: arguments, directory: tab.directory)
+        let directory = tab.sessions.first?.linkBase ?? tab.directory
+        try session.start(executable: executable, arguments: arguments, directory: directory)
+        session.linkBase = directory
         tab.observeFocus(of: session)
-        tab.splitSession = session
+        tab.splits.append((session: session, direction: direction))
         selectedID = tab.id
         tab.requestFocus(session)
     }
@@ -132,15 +143,16 @@ import SwiftUI
 
     func closePane(_ pane: TerminalSession, in tab: TerminalTab, confirmed: Bool = false) async -> Bool {
         guard tabs.contains(where: { $0 === tab }), tab.sessions.contains(where: { $0 === pane }) else { return true }
-        guard let right = tab.splitSession else { return await close(tab, confirmed: confirmed) }
+        guard let index = tab.sessions.firstIndex(where: { $0 === pane }), index > 0 else {
+            return await close(tab, confirmed: confirmed)
+        }
         guard !tab.isClosing else { return false }
         tab.isClosing = true
         defer { tab.isClosing = false }
         if !confirmed && pane.isRunning && !confirmClose("this terminal pane") { return false }
         guard await stop(pane) else { return false }
-        if pane === tab.session { tab.session = right }
-        tab.splitSession = nil
-        tab.requestFocus(tab.session)
+        tab.splits.remove(at: index - 1)
+        tab.requestFocus(tab.focusedSession)
         return true
     }
 
@@ -198,29 +210,24 @@ struct TerminalWorkspacePane: View {
                     Label(tab.title, systemImage: "terminal").font(.system(size: 12, weight: .semibold)).lineLimit(1)
                         .onTapGesture(count: 2) { model.rename(tab) }
                         .contextMenu {
-                            Button("Rename…") { model.rename(tab) }
-                            Button("Close") { workspace.close(.terminal(tab)) }
+                            Button("Rename…") { Task { @MainActor in model.rename(tab) } }
+                            Button("Close") { Task { @MainActor in workspace.close(.terminal(tab)) } }
                         }
                     Spacer()
-                    Button { model.split(tab) } label: { Image(systemName: "rectangle.split.2x1") }
-                        .help("Split terminal side by side").accessibilityLabel("Split terminal")
-                        .disabled(tab.splitSession != nil || tab.isClosing)
+                    Menu {
+                            ForEach(SplitDirection.allCases) { direction in
+                                Button(direction.label) { model.split(tab, direction: direction) }
+                            }
+                        } label: { Image(systemName: "rectangle.split.2x1") }
+                        .help("Split terminal").accessibilityLabel("Split terminal")
+                        .disabled(tab.isClosing)
                 }
                 .buttonStyle(WorkspaceIconButtonStyle()).foregroundStyle(.secondary)
                 .padding(.horizontal, 10).frame(height: 32)
             }
             Divider()
             if let tab = model.selectedTab {
-                Group {
-                    if let right = tab.splitSession {
-                        HSplitView {
-                            pane(tab.session, in: tab, title: "Left")
-                            pane(right, in: tab, title: "Right")
-                        }
-                    } else {
-                        pane(tab.session, in: tab, title: nil)
-                    }
-                }
+                paneTree(tab, splits: tab.splits)
                 // Keep the terminal subtree stable across split/close mutations. Replacing the
                 // whole group invalidates AppKit-hosted PTY views before SwiftTerm can repaint.
                 .id(tab.id)
@@ -241,6 +248,29 @@ struct TerminalWorkspacePane: View {
         .alert("Terminal", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("OK") { model.error = nil }
         } message: { Text(model.error ?? "") }
+    }
+
+    /// Lays out the pane tree: the oldest split pairs the base pane with the newest
+    /// pane; each later split nests the prior tree beside its own pane.
+    private func paneTree(_ tab: TerminalTab, splits: [(session: TerminalSession, direction: SplitDirection)]) -> some View {
+        guard let latest = splits.last else {
+            return AnyView(pane(tab.session, in: tab, title: nil))
+        }
+        let direction = latest.direction
+        let leaf = pane(latest.session, in: tab, title: "Split")
+        let parent = paneTree(tab, splits: splits.dropLast())
+        if direction.isHorizontal {
+            return AnyView(
+                HSplitView {
+                    if direction == .left { leaf; parent } else { parent; leaf }
+                }
+            )
+        }
+        return AnyView(
+            VSplitView {
+                if direction == .up { leaf; parent } else { parent; leaf }
+            }
+        )
     }
 
     private func pane(_ session: TerminalSession, in tab: TerminalTab, title: String?) -> some View {
