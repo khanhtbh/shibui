@@ -40,7 +40,10 @@ A native macOS code reader and editor with syntax highlighting and an integrated
 | Replace in file | Command-Option-F |
 | New file / Save / Close tab | Command-N / Command-S / Command-W |
 | Open file / Open folder | Command-O / Command-Option-O |
-| New terminal | Control-Shift-backtick |
+| New terminal tab | ⌃⇧` |
+| Split terminal right | ⌘D |
+| Split terminal pane (direction menu) | — |
+| Editor / terminal focus | Control-backtick |
 | Toggle document preview | Command-Shift-P |
 
 Quick Open ranks filenames and relative paths. Workspace search covers files currently indexed in the navigator, reads saved UTF-8 disk contents off the main thread, supports case/whole-word/line-local regex options, and reports skipped files. Results stop at 2,000 matches with a visible notice. Click a result to open its line/column. Folder indexing skips symlinks and generated/dependency folders (`.git`, `.build`, `node_modules`, `build`, `dist`, `target`, `Pods`, `DerivedData`, `.venv` and similar), has no entry limit and stops at 32 levels deep. Files added outside the app appear automatically. Search is not a semantic index and does not search unsaved buffers.
@@ -81,6 +84,8 @@ Original blue-violet code-chevrons/caret artwork is bundled as an ICNS with stan
    open dist/Shibui.app
    ```
    To install it, copy `dist/Shibui.app` to `/Applications`.
+
+For day-to-day work, `scripts/build.sh` builds a Debug app and launches a separate instance (so an older copy cannot hide your changes); `scripts/build.sh test` runs the tests and `scripts/build.sh release` runs the packaging step above.
 
 You can also open `Shibui.xcodeproj` in Xcode and run the **Shibui** scheme (⌘R).
 

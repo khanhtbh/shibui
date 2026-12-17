@@ -1,8 +1,15 @@
 import AppKit
 import SwiftUI
 
+enum StartupContent: String, CaseIterable {
+case welcome = "Welcome"
+case untitled = "Untitled file"
+case terminal = "Terminal"
+}
+
 struct PreferencesView: View {
     @AppStorage("appearance.glass") private var glass = true
+@AppStorage("startup.content") private var startupContent = StartupContent.welcome.rawValue
     @AppStorage("appearance.shellTint") private var tint = ShellAppearance.defaultTint
     @AppStorage("appearance.mode") private var mode = AppearanceMode.system.rawValue
     @AppStorage("editor.theme") private var theme = "System"
@@ -16,6 +23,9 @@ struct PreferencesView: View {
     var body: some View {
         TabView {
             Form {
+                Picker("When opening a new window", selection: $startupContent) {
+                    ForEach(StartupContent.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
+                }
                 Picker("Appearance", selection: $mode) {
                     ForEach(AppearanceMode.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
                 }.pickerStyle(.segmented)

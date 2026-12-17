@@ -206,27 +206,6 @@ struct TerminalWorkspacePane: View {
     var body: some View {
         VStack(spacing: 0) {
             if let tab = model.selectedTab {
-                HStack(spacing: 6) {
-                    Label(tab.title, systemImage: "terminal").font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                        .onTapGesture(count: 2) { model.rename(tab) }
-                        .contextMenu {
-                            Button("Rename…") { Task { @MainActor in model.rename(tab) } }
-                            Button("Close") { Task { @MainActor in workspace.close(.terminal(tab)) } }
-                        }
-                    Spacer()
-                    Menu {
-                            ForEach(SplitDirection.allCases) { direction in
-                                Button(direction.label) { model.split(tab, direction: direction) }
-                            }
-                        } label: { Image(systemName: "rectangle.split.2x1") }
-                        .help("Split terminal").accessibilityLabel("Split terminal")
-                        .disabled(tab.isClosing)
-                }
-                .buttonStyle(WorkspaceIconButtonStyle()).foregroundStyle(.secondary)
-                .padding(.horizontal, 10).frame(height: 32)
-            }
-            Divider()
-            if let tab = model.selectedTab {
                 paneTree(tab, splits: tab.splits)
                 // Keep the terminal subtree stable across split/close mutations. Replacing the
                 // whole group invalidates AppKit-hosted PTY views before SwiftTerm can repaint.
@@ -288,7 +267,25 @@ struct TerminalWorkspacePane: View {
                 }.foregroundStyle(.secondary).padding(.horizontal, TerminalPane.horizontalInset)
             }
             if session.isRunning {
-                TerminalPane(session: session)
+                TerminalPane(session: session, contextMenuItems: {
+                    let actions = TerminalMenuActions(
+                        splitRight: { model.split(tab, direction: .right) },
+                        splitLeft: { model.split(tab, direction: .left) },
+                        splitUp: { model.split(tab, direction: .up) },
+                        splitDown: { model.split(tab, direction: .down) })
+                    let items: [(String, Selector)] = [
+                        ("Split Right", #selector(TerminalMenuActions.splitRightAction)),
+                        ("Split Left", #selector(TerminalMenuActions.splitLeftAction)),
+                        ("Split Up", #selector(TerminalMenuActions.splitUpAction)),
+                        ("Split Down", #selector(TerminalMenuActions.splitDownAction))
+                    ]
+                    return items.map { title, action in
+                        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+                        item.target = actions
+                        item.representedObject = actions // target is weak; this keeps the actions alive
+                        return item
+                    }
+                })
                     .padding(.horizontal, TerminalPane.horizontalInset)
                     .padding(.vertical, TerminalPane.verticalInset)
             } else {

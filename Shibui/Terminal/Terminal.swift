@@ -21,7 +21,20 @@ enum TerminalError: LocalizedError {
 }
 
 /// Consent and close/quit prompts belong to the host. Retain this object independently of pane visibility.
-@MainActor @Observable
+@MainActor final class TerminalMenuActions: NSObject {
+    let splitRight: () -> Void
+    let splitLeft: () -> Void
+    let splitUp: () -> Void
+    let splitDown: () -> Void
+    init(splitRight: @escaping () -> Void, splitLeft: @escaping () -> Void, splitUp: @escaping () -> Void, splitDown: @escaping () -> Void) {
+        self.splitRight = splitRight; self.splitLeft = splitLeft; self.splitUp = splitUp; self.splitDown = splitDown
+    }
+    @objc func splitRightAction(_ sender: Any?) { splitRight() }
+    @objc func splitLeftAction(_ sender: Any?) { splitLeft() }
+    @objc func splitUpAction(_ sender: Any?) { splitUp() }
+    @objc func splitDownAction(_ sender: Any?) { splitDown() }
+}
+
 final class TerminalSession: LocalProcessTerminalViewDelegate {
     private(set) var isRunning = false
     private(set) var status = "Not started"
@@ -194,6 +207,7 @@ private final class TerminalPolicy: TerminalViewDelegate {
 /// rather than adding a gesture recognizer that can steal text selection or mouse reporting.
 @MainActor private final class FocusReportingTerminalView: LocalProcessTerminalView {
     var didFocus: (() -> Void)?
+    var contextMenuItems: (() -> [NSMenuItem])?
     /// The installed theme variant (compared by content), so SwiftUI updates do not reinstall it.
     var installedTheme: EditorTheme.Variant?
     override var hasFocus: Bool {
@@ -216,6 +230,10 @@ private final class TerminalPolicy: TerminalViewDelegate {
     override func menu(for event: NSEvent) -> NSMenu? {
         guard currentMouseMode == .off else { return nil }
         let menu = NSMenu()
+        if let contextMenuItems {
+            contextMenuItems().forEach(menu.addItem)
+            if !menu.items.isEmpty { menu.addItem(.separator()) }
+        }
         let copy = NSMenuItem(title: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
         copy.target = self
         copy.isEnabled = selectionActive
@@ -280,6 +298,7 @@ struct TerminalPane: NSViewRepresentable {
     static let horizontalInset: CGFloat = 12
     static let verticalInset: CGFloat = 8
     let session: TerminalSession
+    var contextMenuItems: (() -> [NSMenuItem])? = nil
     @AppStorage("editor.theme") private var theme = "System"
     @AppStorage("editor.font") private var font = "System Monospaced"
     @AppStorage("editor.size") private var size = 14.0
@@ -290,6 +309,7 @@ struct TerminalPane: NSViewRepresentable {
     func updateNSView(_ container: NSView, context: Context) {
         let terminal = session.terminalView
         if let view = terminal as? FocusReportingTerminalView {
+            view.contextMenuItems = contextMenuItems
             let dark = colorScheme == .dark
             let editorTheme = ThemeStore.shared.theme(named: theme)
             let palette = editorTheme.palette(dark: dark)

@@ -12,7 +12,7 @@ Open a folder → Quick Open or search → read highlighted code → edit and sa
 - **Tab strip:** sidebar toggle, browser-style tabs (the selected tab merges into the card below it), an overflow menu listing all tabs, and a **+** menu (New File, New Terminal Tab). Empty strip space drags the window, and double-click there follows the system title-bar setting. Tabs can be pinned and reordered by dragging within their pinned/unpinned group; the cursor shows a closed hand while dragging.
 - **Document card:** the editor, plus an optional preview beside it, separated by a hairline and a resize handle. External-change banners and the git status bar (branch, +/~/− counts, blame for the caret line) live inside the card.
 - **Changes:** one Changes tab (⌃⇧G, View › Show Changes, or **+** › Changes) covers the document card. Left: every file git reports changed (folder, badge, count). Right: its diff against HEAD with old/new line numbers, +/− rows tinted green and red, and syntax colors. Open in New Tab (header button or row context menu) opens the file in an editor tab; double-clicking a diff line opens it at that line. The diff reloads when git state changes. Deleted files show their diff but don't open.
-- **Terminal:** a terminal tab covers the document card. Its header shows the title and a split button; each split pane has focus and close controls.
+- **Terminal:** terminal tabs cover the document card. Right-click a terminal pane to split right, left, up or down; each pane has its own focus and close controls. Split Right is also available as ⌘D.
 - **Empty state:** the window starts empty and offers Open Folder, Open File and the four most recent items.
 
 ## Navigator
@@ -43,6 +43,7 @@ The terminal follows the editor theme: palette background and text, theme ANSI c
 | Next occurrence / Caret above / Caret below | ⌘D / ⌃⇧↑ / ⌃⇧↓ |
 | Indent / Outdent / Toggle comment | ⌘] / ⌘[ / ⌘/ |
 | New terminal tab | ⌃⇧\` |
+| Split terminal pane | ⌥⌘\\ |
 | Show/hide preview / Show/hide navigator | ⇧⌘P / ⌥⌘S |
 | Show Changes | ⌃⇧G |
 

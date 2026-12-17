@@ -96,13 +96,22 @@ struct WorkspaceWindow: View {
     var body: some View {
         WorkspaceView(workspace: workspace)
             .focusedSceneValue(\.workspace, workspace)
+            .navigationTitle(workspace.windowTitle)
             .onAppear {
                 workspace.recordsRecents = true
+                workspace.navigatorVisible = UserDefaults.standard.object(forKey: Workspace.navigatorVisibilityKey) as? Bool ?? true
                 WorkspaceRegistry.shared.add(workspace)
                 guard !seeded else { return }
                 seeded = true
                 if let folder = seed?.folder { workspace.openFolder(at: folder) }
                 else if let file = seed?.file { workspace.load(file) }
+                else {
+                    switch StartupContent(rawValue: UserDefaults.standard.string(forKey: "startup.content") ?? StartupContent.welcome.rawValue) ?? .welcome {
+                    case .welcome: break
+                    case .untitled: workspace.newDocument()
+                    case .terminal: workspace.openTerminal()
+                    }
+                }
             }
     }
 }
@@ -116,10 +125,10 @@ struct WorkspaceCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("New File") { workspace?.newDocument() }.keyboardShortcut("n").disabled(workspace == nil)
+            Button("New File") { workspace?.newDocument() }.keyboardShortcut("n", modifiers: [.command]).disabled(workspace == nil)
             Button("New Window") { openWindow(value: WindowSeed()) }.keyboardShortcut("n", modifiers: [.command, .shift])
             Divider()
-            Button("Open File...") { workspace?.openFile() }.keyboardShortcut("o").disabled(workspace == nil)
+            Button("Open File...") { workspace?.openFile() }.keyboardShortcut("o", modifiers: [.command]).disabled(workspace == nil)
             Button("Open Folder...") { workspace?.openFolder() }
                 .keyboardShortcut("o", modifiers: [.command, .option]).disabled(workspace == nil)
             Button("Open Folder in New Window...") {
@@ -163,6 +172,16 @@ struct WorkspaceCommands: Commands {
             Button("New Terminal Tab") {
                 if let workspace { workspace.openTerminal() }
             }.keyboardShortcut("`", modifiers: [.control, .shift]).disabled(workspace == nil)
+            Button("Split Terminal Right") {
+                if let workspace, let tab = workspace.terminals.selectedTab { workspace.terminals.split(tab, direction: .right) }
+            }.keyboardShortcut("d", modifiers: [.command]).disabled(workspace?.terminals.selectedTab == nil)
+            Menu("Split Terminal") {
+                ForEach(SplitDirection.allCases) { direction in
+                    Button(direction.label) {
+                        if let workspace, let tab = workspace.terminals.selectedTab { workspace.terminals.split(tab, direction: direction) }
+                    }
+                }
+            }.disabled(workspace?.terminals.selectedTab == nil)
             Button(workspace?.visible == true ? "Hide Preview" : "Show Preview") { workspace?.visible.toggle() }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
                 .disabled(workspace?.cardCovered == true || workspace?.previewOnly == true || workspace?.documentPreview != true)
@@ -177,8 +196,8 @@ struct WorkspaceCommands: Commands {
         }
         CommandGroup(after: .textEditing) {
             Group {
-                Button("Go to Line…") { workspace?.goToLineVisible = true }.keyboardShortcut("l")
-                Button("Add Next Occurrence") { NSApp.sendAction(#selector(SwiftEditor.CodeTextView.addNextOccurrence(_:)), to: nil, from: nil) }.keyboardShortcut("d")
+                Button("Go to Line…") { workspace?.goToLineVisible = true }.keyboardShortcut("l", modifiers: [.command])
+                Button("Add Next Occurrence") { NSApp.sendAction(#selector(SwiftEditor.CodeTextView.addNextOccurrence(_:)), to: nil, from: nil) }.keyboardShortcut("d", modifiers: [.command, .option])
                 Button("Add Caret Above") { NSApp.sendAction(#selector(SwiftEditor.CodeTextView.addCaretAbove(_:)), to: nil, from: nil) }.keyboardShortcut(.upArrow, modifiers: [.control, .shift])
                 Button("Add Caret Below") { NSApp.sendAction(#selector(SwiftEditor.CodeTextView.addCaretBelow(_:)), to: nil, from: nil) }.keyboardShortcut(.downArrow, modifiers: [.control, .shift])
                 Button("Indent") { NSApp.sendAction(#selector(SwiftEditor.CodeTextView.indentCode(_:)), to: nil, from: nil) }.keyboardShortcut("]")

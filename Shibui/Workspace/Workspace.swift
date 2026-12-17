@@ -63,7 +63,15 @@ enum WorkspaceTab: Identifiable {
     var nodes: [ProjectNode] = []
     var projectName = "Shibui"
     var openingFolder = false
-    var navigatorVisible = true
+    static let navigatorVisibilityKey = "navigator.visible"
+    /// Saved for real windows only (see `recordsRecents`), so tests never touch the user's setting.
+    var navigatorVisible = true {
+        didSet { if recordsRecents { UserDefaults.standard.set(navigatorVisible, forKey: Self.navigatorVisibilityKey) } }
+    }
+
+    var windowTitle: String {
+        folderURL != nil ? projectName : currentTab?.title ?? "Shibui"
+    }
     var folderURL: URL?
     var workspaceRoot: URL? { folderURL }
     var documents: [EditorDocument] = []

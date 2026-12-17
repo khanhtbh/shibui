@@ -300,6 +300,7 @@ struct WorkspacePaneSurface: ViewModifier {
     var fill: Color
     /// Square the top-leading corner where the selected tab joins the card.
     var joinsTab = false
+    var hidesTopBorder = false
     static var radius: CGFloat { ShellAppearance.cardRadius }
     /// Hairline opacity shared by the card and the selected tab that joins it.
     static func borderOpacity(dark: Bool, increasedContrast: Bool) -> Double {
@@ -320,8 +321,18 @@ struct WorkspacePaneSurface: ViewModifier {
                 // is not part of SwiftUI's render tree and would not cast one.
                 shape.fill(fill).cardShadow(dark: dark)
             }
+            .overlay(alignment: .top) {
+                if hidesTopBorder { fill.frame(height: 2) }
+            }
             .overlay {
                 shape.strokeBorder(.primary.opacity(Self.borderOpacity(dark: dark, increasedContrast: contrast == .increased)), lineWidth: 1)
+                    .mask {
+                        if hidesTopBorder {
+                            VStack(spacing: 0) { Color.clear.frame(height: 2); Rectangle() }
+                        } else {
+                            Rectangle()
+                        }
+                    }
                     .allowsHitTesting(false)
             }
     }

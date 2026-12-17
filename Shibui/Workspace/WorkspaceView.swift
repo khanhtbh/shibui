@@ -341,16 +341,12 @@ struct WorkspaceView: View {
                 guard event.clickCount == 2 else { drag(window); return }
                 TitleBarHandle.performDoubleClick(on: window)
             }
-            /// The window is not movable (see WindowChromeConfiguration), so AppKit won't move it;
-            /// follow the pointer here instead.
-            // ponytail: plain origin tracking, no edge tiling/snapping while dragging; switch to a
-            // native drag if AppKit ever lets a title-bar region exclude SwiftUI views.
+            /// Use AppKit's window-server drag so moving between Spaces/displays keeps the
+            /// window's event and menu routing attached to the correct key window.
             private func drag(_ window: NSWindow) {
-                let start = NSEvent.mouseLocation, origin = window.frame.origin
-                while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]), next.type == .leftMouseDragged {
-                    let point = NSEvent.mouseLocation
-                    window.setFrameOrigin(NSPoint(x: origin.x + point.x - start.x, y: origin.y + point.y - start.y))
-                }
+                window.isMovable = true
+                defer { window.isMovable = false }
+                if let event = NSApp.currentEvent { window.performDrag(with: event) }
             }
         }
 

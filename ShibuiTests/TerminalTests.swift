@@ -85,7 +85,7 @@ struct TerminalTests {
         let tab = try #require(model.selectedTab)
         let left = tab.session
         try model.addSplit(to: tab, executable: shell, arguments: ["-c", cmd, "sh", "right"])
-        let right = try #require(tab.splitSession)
+        let right = try #require(tab.splits.last?.session)
         let leftPTY = try #require(left.terminalView as? LocalProcessTerminalView)
         let rightPTY = try #require(right.terminalView as? LocalProcessTerminalView)
         #expect(leftPTY !== rightPTY)
@@ -118,7 +118,7 @@ struct TerminalTests {
         #expect(readOutput("left") == "from-left")
         #expect(readOutput("right") == "from-right")
         #expect(await model.closePane(left, in: tab, confirmed: true))
-        #expect(tab.splitSession == nil && tab.session === right && tab.focusedSession === right)
+        #expect(tab.splits.isEmpty && tab.session === right && tab.focusedSession === right)
         #expect(right.terminalView === rightPTY && right.isRunning && !left.isRunning)
         #expect(await model.closeAll())
         #expect(!right.isRunning && !model.visible)
@@ -241,7 +241,7 @@ extension TerminalTests {
         let tab = try #require(model.selectedTab)
         try model.addSplit(to: tab, executable: shell, arguments: script)
         let left = tab.session
-        let right = try #require(tab.splitSession)
+        let right = try #require(tab.splits.last?.session)
         let rightPTY = try #require(right.terminalView as? LocalProcessTerminalView)
         let host = NSHostingView(rootView: TerminalWorkspacePane(model: model, workspace: Workspace()))
         host.sizingOptions = []
@@ -280,4 +280,25 @@ extension TerminalTests {
         }
         return count
     }
+}
+
+@Test @MainActor func rightClickMenuOnTerminalSplitsThePane() async throws {
+    let model = TerminalWorkspaceModel()
+    try model.addTerminal(directory: FileManager.default.temporaryDirectory, executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["30"])
+    let tab = try #require(model.selectedTab)
+    let host = NSHostingView(rootView: TerminalWorkspacePane(model: model, workspace: Workspace()))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    window.orderFront(nil)
+    defer { window.orderOut(nil) }
+    try await Task.sleep(for: .milliseconds(200))
+    let terminal = try #require(tab.session.terminalView)
+    let click = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: terminal.convert(NSPoint(x: 20, y: 20), to: nil), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    let menu = try #require(terminal.menu(for: click))
+    #expect(menu.items.prefix(4).map(\.title) == ["Split Right", "Split Left", "Split Up", "Split Down"])
+    let split = try #require(menu.items.first)
+    _ = NSApp.sendAction(try #require(split.action), to: split.target, from: split)
+    #expect(tab.splits.count == 1 && tab.splits.first?.direction == .right)
+    _ = await model.closeAll()
 }
