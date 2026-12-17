@@ -17,6 +17,7 @@ struct PreferencesView: View {
     @AppStorage("editor.size") private var size = 14.0
     @AppStorage("editor.tabWidth") private var tabWidth = 4
     @AppStorage("editor.wrap") private var wrap = true
+@AppStorage("terminal.inactivePaneDim") private var inactivePaneDim = true
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     private let themes = ThemeStore.shared
 
@@ -30,6 +31,7 @@ struct PreferencesView: View {
                     ForEach(AppearanceMode.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
                 }.pickerStyle(.segmented)
                 Toggle("Translucent window", isOn: $glass)
+Toggle("Dim inactive terminal panes", isOn: $inactivePaneDim)
                 LabeledContent("Theme tint") {
                     HStack(spacing: 8) {
                         Image(systemName: "circle.dotted").help("Desktop color")

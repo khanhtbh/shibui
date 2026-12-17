@@ -15,7 +15,7 @@ enum SplitDirection: String, CaseIterable, Identifiable {
     var title: String
     let directory: URL
     fileprivate(set) var session = TerminalSession()
-    fileprivate(set) var splits: [(session: TerminalSession, direction: SplitDirection)] = []
+    fileprivate(set) var splits: [(session: TerminalSession, direction: SplitDirection, target: TerminalSession)] = []
     fileprivate(set) var isClosing = false
     private(set) var focusedIndex = 0
     private(set) var focusRequest = UUID()
@@ -103,7 +103,7 @@ enum SplitDirection: String, CaseIterable, Identifiable {
         try session.start(executable: executable, arguments: arguments, directory: directory)
         session.linkBase = directory
         tab.observeFocus(of: session)
-        tab.splits.append((session: session, direction: direction))
+        tab.splits.append((session: session, direction: direction, target: tab.focusedSession))
         selectedID = tab.id
         tab.requestFocus(session)
     }
@@ -200,6 +200,7 @@ struct TerminalWorkspacePane: View {
     @Bindable var model: TerminalWorkspaceModel
     let workspace: Workspace
     @AppStorage("editor.theme") private var theme = "System"
+    @AppStorage("terminal.inactivePaneDim") private var inactivePaneDim = true
     @Environment(\.colorScheme) private var colorScheme
     private var palette: ThemePalette { ThemeStore.shared.theme(named: theme).palette(dark: colorScheme == .dark) }
 
@@ -229,30 +230,21 @@ struct TerminalWorkspacePane: View {
         } message: { Text(model.error ?? "") }
     }
 
-    /// Lays out the pane tree: the oldest split pairs the base pane with the newest
-    /// pane; each later split nests the prior tree beside its own pane.
-    private func paneTree(_ tab: TerminalTab, splits: [(session: TerminalSession, direction: SplitDirection)]) -> some View {
-        guard let latest = splits.last else {
-            return AnyView(pane(tab.session, in: tab, title: nil))
-        }
-        let direction = latest.direction
-        let leaf = pane(latest.session, in: tab, title: "Split")
-        let parent = paneTree(tab, splits: splits.dropLast())
-        if direction.isHorizontal {
-            return AnyView(
-                HSplitView {
-                    if direction == .left { leaf; parent } else { parent; leaf }
-                }
-            )
-        }
-        return AnyView(
-            VSplitView {
-                if direction == .up { leaf; parent } else { parent; leaf }
-            }
-        )
+    /// Lays out each new pane beside the pane that had focus when it was created.
+private func paneTree(_ tab: TerminalTab, splits: [(session: TerminalSession, direction: SplitDirection, target: TerminalSession)]) -> some View {
+    func render(_ session: TerminalSession, _ remaining: ArraySlice<(session: TerminalSession, direction: SplitDirection, target: TerminalSession)>) -> AnyView {
+        guard let split = remaining.first(where: { $0.target === session }) else { return AnyView(pane(session, in: tab, title: session === tab.session ? nil : "Split")) }
+        var next = remaining
+        if let index = next.firstIndex(where: { $0.session === split.session }) { next.remove(at: index) }
+        let parent = pane(session, in: tab, title: session === tab.session ? nil : "Split")
+        let leaf = render(split.session, next)
+        if split.direction.isHorizontal { return AnyView(HSplitView { if split.direction == .left { leaf; parent } else { parent; leaf } }) }
+        return AnyView(VSplitView { if split.direction == .up { leaf; parent } else { parent; leaf } })
     }
+    return render(tab.session, splits[...])
+}
 
-    private func pane(_ session: TerminalSession, in tab: TerminalTab, title: String?) -> some View {
+private func pane(_ session: TerminalSession, in tab: TerminalTab, title: String?) -> some View {
         VStack(spacing: 0) {
             if let title {
                 HStack(spacing: 6) {
@@ -294,6 +286,8 @@ struct TerminalWorkspacePane: View {
                     Button("Restart Shell") { model.restart(session, in: tab) }.controlSize(.small)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        }.frame(minWidth: 100, maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(minWidth: 100, maxWidth: .infinity, maxHeight: .infinity)
+        .opacity(inactivePaneDim && tab.focusedSession !== session ? 0.72 : 1)
     }
 }
