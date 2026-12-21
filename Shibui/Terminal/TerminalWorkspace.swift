@@ -276,26 +276,6 @@ private func paneTree(_ tab: TerminalTab, splits: [(session: TerminalSession, di
 
 private func pane(_ session: TerminalSession, in tab: TerminalTab, title: String?) -> some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Button { tab.requestFocus(session) } label: {
-                    Label(title ?? "Terminal", systemImage: tab.focusedSession === session ? "circle.inset.filled" : "circle")
-                        .font(.caption).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                    .accessibilityLabel("Focus \((title ?? "main").lowercased()) terminal pane")
-                    .accessibilityAddTraits(tab.focusedSession === session ? .isSelected : [])
-                Menu {
-                    ForEach(SplitDirection.allCases) { direction in
-                        Button("Split \(direction.label)") { model.split(tab, direction: direction) }
-                    }
-                } label: {
-                    Image(systemName: "rectangle.split.2x1")
-                }.menuStyle(.borderlessButton).menuIndicator(.hidden)
-                    .help("Split terminal pane").accessibilityLabel("Split terminal pane")
-                Button { Task { _ = await model.closePane(session, in: tab) } } label: {
-                    Image(systemName: "xmark").font(.caption2).frame(width: 22, height: 22).contentShape(Rectangle())
-                }.buttonStyle(.plain).help("Close terminal pane")
-                    .accessibilityLabel("Close \((title ?? "main").lowercased()) terminal pane")
-            }.foregroundStyle(.secondary).padding(.horizontal, TerminalPane.horizontalInset)
 
             if session.isRunning {
                 TerminalPane(session: session, contextMenuItems: {
