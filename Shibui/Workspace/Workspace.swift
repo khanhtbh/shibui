@@ -69,6 +69,25 @@ enum WorkspaceTab: Identifiable {
         didSet { if recordsRecents { UserDefaults.standard.set(navigatorVisible, forKey: Self.navigatorVisibilityKey) } }
     }
 
+    /// Pane sizes persist across tab switches via UserDefaults (only saved for real windows).
+    static let sidebarWidthKey = "layout.sidebarWidth"
+    static let editorFractionKey = "layout.editorFraction"
+static let defaultSidebarWidth: CGFloat = 220
+static let defaultEditorFraction: CGFloat = 0.6
+
+func resetLayout() {
+    sidebarWidth = Self.defaultSidebarWidth
+    editorFraction = Self.defaultEditorFraction
+}
+
+    var sidebarWidth: CGFloat = 220 {
+        didSet { if recordsRecents { UserDefaults.standard.set(sidebarWidth, forKey: Self.sidebarWidthKey) } }
+    }
+
+    var editorFraction: CGFloat = 0.6 {
+        didSet { if recordsRecents { UserDefaults.standard.set(editorFraction, forKey: Self.editorFractionKey) } }
+    }
+
     var windowTitle: String {
         folderURL != nil ? projectName : currentTab?.title ?? "Shibui"
     }

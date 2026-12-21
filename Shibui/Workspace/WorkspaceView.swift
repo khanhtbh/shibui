@@ -36,8 +36,7 @@ struct ResizeCursorRegion: NSViewRepresentable {
 struct WorkspaceView: View {
     @Bindable var workspace: Workspace
     @State private var showDiagnostics = true
-    @State private var sidebarWidth: CGFloat = 220
-    @State private var editorFraction: CGFloat = 0.6
+    // Pane widths live on the workspace, so resizing survives tab switches and focus changes.
     @AppStorage("appearance.glass") private var glassEnabled = true
     @AppStorage("appearance.shellTint") private var shellTintAmount = ShellAppearance.defaultTint
     @AppStorage("appearance.mode") private var appearanceMode = AppearanceMode.system.rawValue
@@ -63,7 +62,7 @@ struct WorkspaceView: View {
 
     /// Leading x of the content cards: after the sidebar and its resize handle, or the 8pt gutter.
     private var cardLeading: CGFloat {
-        workspace.searchVisible ? 320 : workspace.navigatorVisible ? sidebarWidth + 8 : 8
+        workspace.searchVisible ? 320 : workspace.navigatorVisible ? workspace.sidebarWidth + 8 : 8
     }
 
     /// Leading x of the first tab: past the traffic lights and sidebar toggle, else aligned with the card.
@@ -88,9 +87,9 @@ struct WorkspaceView: View {
                     .frame(width: 320)
             } else if workspace.navigatorVisible {
                 ExplorerPane(workspace: workspace)
-                .frame(width: sidebarWidth)
+                .frame(width: workspace.sidebarWidth)
                 resizeHandle(label: "Navigator width", adjust: { delta in
-                    sidebarWidth = min(300, max(200, sidebarWidth + delta))
+                    workspace.sidebarWidth = min(300, max(200, workspace.sidebarWidth + delta))
                 })
             }
             ZStack {
@@ -104,9 +103,16 @@ struct WorkspaceView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .modifier(WorkspacePaneSurface(fill: editorColor))
                 }
-                if workspace.terminals.visible {
+                if !workspace.terminals.tabs.isEmpty {
+                    // Stay mounted whenever terminal tabs exist and hide by fading instead: the
+                    // pane is no longer removed from the hierarchy on tab switches, so its
+                    // HSplitView/VSplitView divider positions and PTY views survive.
+                    let show = workspace.terminals.visible && !workspace.changesVisible
                     TerminalWorkspacePane(model: workspace.terminals, workspace: workspace)
                         .modifier(WorkspacePaneSurface(fill: editorColor, joinsTab: cardJoinsTab))
+                        .opacity(show ? 1 : 0)
+                        .allowsHitTesting(show)
+                        .accessibilityHidden(!show)
                 }
                 if workspace.changesVisible {
                     ChangesView(workspace: workspace)
@@ -407,7 +413,7 @@ struct WorkspaceView: View {
                 let only = workspace.previewOnly
                 let showPreview = !only && workspace.visible
                 let available = max(0, geometry.size.width - (showPreview ? 8 : 0))
-                let editorWidth = showPreview ? min(max(320, available * editorFraction), max(320, available - 280)) : available
+                let editorWidth = showPreview ? min(max(320, available * workspace.editorFraction), max(320, available - 280)) : available
                 HStack(spacing: 0) {
                     // Keep the native editors mounted to retain undo, caret and scroll across tabs.
                     editorStack(width: editorWidth).frame(width: editorWidth)
@@ -416,7 +422,7 @@ struct WorkspaceView: View {
                     if showPreview {
                         resizeHandle(label: "Editor width", adjust: { delta in
                             guard available > 0 else { return }
-                            editorFraction = min(0.75, max(0.25, editorFraction + delta / available))
+                            workspace.editorFraction = min(0.75, max(0.25, workspace.editorFraction + delta / available))
                         })
                         // Behind the handle: an overlay sits above the NSView and wins the cursor.
                         .background { HStack { Divider() } }

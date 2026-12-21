@@ -100,6 +100,8 @@ struct WorkspaceWindow: View {
             .onAppear {
                 workspace.recordsRecents = true
                 workspace.navigatorVisible = UserDefaults.standard.object(forKey: Workspace.navigatorVisibilityKey) as? Bool ?? true
+                workspace.sidebarWidth = min(300, max(200, (UserDefaults.standard.object(forKey: Workspace.sidebarWidthKey) as? NSNumber).map { CGFloat(truncating: $0) } ?? Workspace.defaultSidebarWidth))
+                workspace.editorFraction = min(0.75, max(0.25, (UserDefaults.standard.object(forKey: Workspace.editorFractionKey) as? NSNumber).map { CGFloat(truncating: $0) } ?? Workspace.defaultEditorFraction))
                 WorkspaceRegistry.shared.add(workspace)
                 guard !seeded else { return }
                 seeded = true
@@ -193,6 +195,9 @@ struct WorkspaceCommands: Commands {
             Button(workspace?.navigatorVisible == false ? "Show Project Navigator" : "Hide Project Navigator") {
                 workspace?.navigatorVisible.toggle()
             }.keyboardShortcut("s", modifiers: [.command, .option]).disabled(workspace == nil)
+            Button("Reset Pane Layout") { workspace?.resetLayout() }
+                .keyboardShortcut("0", modifiers: [.command, .option])
+                .disabled(workspace == nil)
         }
         CommandGroup(after: .textEditing) {
             Group {

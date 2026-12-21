@@ -37,7 +37,9 @@ import SwiftUI
         }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// Keeps the app alive after the last window is closed, so the Dock icon can be
+    /// right-clicked to open a new window (WindowGroup does this automatically on reopen).
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 
 /// One-time copy of the user's settings from the app's former name ("Swifter", `sito.kei.swifter`).

@@ -19,6 +19,7 @@ enum SplitDirection: String, CaseIterable, Identifiable {
     fileprivate(set) var isClosing = false
     private(set) var focusedIndex = 0
     private(set) var focusRequest = UUID()
+    fileprivate var splitFractions: [ObjectIdentifier: CGFloat] = [:]
 
     var sessions: [TerminalSession] { [session] + splits.map(\.session) }
     var focusedSession: TerminalSession { sessions[min(focusedIndex, sessions.count - 1)] }
@@ -38,6 +39,18 @@ enum SplitDirection: String, CaseIterable, Identifiable {
     func requestFocus(_ pane: TerminalSession) {
         didFocus(pane)
         focusRequest = UUID()
+    }
+
+    fileprivate func promoteSplit(over pane: TerminalSession) -> Bool {
+        guard pane === session, let index = splits.firstIndex(where: { $0.target === pane }) else { return false }
+        let promoted = splits.remove(at: index).session
+        session = promoted
+        splits = splits.map { split in
+            (session: split.session, direction: split.direction, target: split.target === pane ? promoted : split.target)
+        }
+        focusedIndex = 0
+        observeFocus(of: promoted)
+        return true
     }
 
     init(title: String, directory: URL) {
@@ -143,15 +156,24 @@ enum SplitDirection: String, CaseIterable, Identifiable {
 
     func closePane(_ pane: TerminalSession, in tab: TerminalTab, confirmed: Bool = false) async -> Bool {
         guard tabs.contains(where: { $0 === tab }), tab.sessions.contains(where: { $0 === pane }) else { return true }
-        guard let index = tab.sessions.firstIndex(where: { $0 === pane }), index > 0 else {
-            return await close(tab, confirmed: confirmed)
+        guard let index = tab.sessions.firstIndex(where: { $0 === pane }) else { return true }
+        if index == 0 {
+            guard !tab.splits.isEmpty else { return await close(tab, confirmed: confirmed) }
+            guard !tab.isClosing else { return false }
+            tab.isClosing = true
+            defer { tab.isClosing = false }
+            if !confirmed && pane.isRunning && !confirmClose("this terminal pane") { return false }
+            guard await stop(pane), tab.promoteSplit(over: pane) else { return false }
+            tab.requestFocus(tab.session)
+            return true
         }
         guard !tab.isClosing else { return false }
         tab.isClosing = true
         defer { tab.isClosing = false }
         if !confirmed && pane.isRunning && !confirmClose("this terminal pane") { return false }
         guard await stop(pane) else { return false }
-        tab.splits.remove(at: index - 1)
+        let removed = tab.splits.remove(at: index - 1)
+        tab.splitFractions.removeValue(forKey: ObjectIdentifier(removed.session))
         tab.requestFocus(tab.focusedSession)
         return true
     }
@@ -219,8 +241,15 @@ struct TerminalWorkspacePane: View {
                 }
             } else {
                 VStack(spacing: 10) {
+                    Image(systemName: "terminal").font(.title2).foregroundStyle(.secondary)
+
                     Text("No terminal open").foregroundStyle(.secondary)
+
                     Button("New Terminal") { workspace.openTerminal() }.controlSize(.small)
+
+                        .keyboardShortcut("t", modifiers: [.command])
+
+                    Text("Open a shell to run commands in this workspace.").font(.caption).foregroundStyle(.tertiary)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -238,26 +267,36 @@ private func paneTree(_ tab: TerminalTab, splits: [(session: TerminalSession, di
         if let index = next.firstIndex(where: { $0.session === split.session }) { next.remove(at: index) }
         let parent = pane(session, in: tab, title: session === tab.session ? nil : "Split")
         let leaf = render(split.session, next)
-        if split.direction.isHorizontal { return AnyView(HSplitView { if split.direction == .left { leaf; parent } else { parent; leaf } }) }
-        return AnyView(VSplitView { if split.direction == .up { leaf; parent } else { parent; leaf } })
+        let first = split.direction == .left || split.direction == .up ? leaf : AnyView(parent)
+        let second = split.direction == .left || split.direction == .up ? AnyView(parent) : leaf
+        return AnyView(TerminalSplitContainer(tab: tab, splitID: ObjectIdentifier(split.session), direction: split.direction, first: first, second: second))
     }
     return render(tab.session, splits[...])
 }
 
 private func pane(_ session: TerminalSession, in tab: TerminalTab, title: String?) -> some View {
         VStack(spacing: 0) {
-            if let title {
-                HStack(spacing: 6) {
-                    Button { tab.requestFocus(session) } label: {
-                        Label(title, systemImage: tab.focusedSession === session ? "circle.inset.filled" : "circle")
-                            .font(.caption).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityLabel("Focus \(title.lowercased()) terminal pane")
-                        .accessibilityAddTraits(tab.focusedSession === session ? .isSelected : [])
-                    Button { Task { _ = await model.closePane(session, in: tab) } } label: {
-                        Image(systemName: "xmark").font(.caption2).frame(width: 22, height: 22).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityLabel("Close \(title.lowercased()) terminal pane")
-                }.foregroundStyle(.secondary).padding(.horizontal, TerminalPane.horizontalInset)
-            }
+            HStack(spacing: 6) {
+                Button { tab.requestFocus(session) } label: {
+                    Label(title ?? "Terminal", systemImage: tab.focusedSession === session ? "circle.inset.filled" : "circle")
+                        .font(.caption).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .accessibilityLabel("Focus \((title ?? "main").lowercased()) terminal pane")
+                    .accessibilityAddTraits(tab.focusedSession === session ? .isSelected : [])
+                Menu {
+                    ForEach(SplitDirection.allCases) { direction in
+                        Button("Split \(direction.label)") { model.split(tab, direction: direction) }
+                    }
+                } label: {
+                    Image(systemName: "rectangle.split.2x1")
+                }.menuStyle(.borderlessButton).menuIndicator(.hidden)
+                    .help("Split terminal pane").accessibilityLabel("Split terminal pane")
+                Button { Task { _ = await model.closePane(session, in: tab) } } label: {
+                    Image(systemName: "xmark").font(.caption2).frame(width: 22, height: 22).contentShape(Rectangle())
+                }.buttonStyle(.plain).help("Close terminal pane")
+                    .accessibilityLabel("Close \((title ?? "main").lowercased()) terminal pane")
+            }.foregroundStyle(.secondary).padding(.horizontal, TerminalPane.horizontalInset)
+
             if session.isRunning {
                 TerminalPane(session: session, contextMenuItems: {
                     let actions = TerminalMenuActions(
@@ -280,6 +319,7 @@ private func pane(_ session: TerminalSession, in tab: TerminalTab, title: String
                 })
                     .padding(.horizontal, TerminalPane.horizontalInset)
                     .padding(.vertical, TerminalPane.verticalInset)
+
             } else {
                 VStack(spacing: 8) {
                     Text(session.error ?? session.status).foregroundStyle(.secondary)
@@ -289,5 +329,48 @@ private func pane(_ session: TerminalSession, in tab: TerminalTab, title: String
         }
         .frame(minWidth: 100, maxWidth: .infinity, maxHeight: .infinity)
         .opacity(inactivePaneDim && tab.focusedSession !== session ? 0.72 : 1)
+    }
+}
+
+private struct TerminalSplitContainer: View {
+    let tab: TerminalTab
+    let splitID: ObjectIdentifier
+    let direction: SplitDirection
+    let first: AnyView
+    let second: AnyView
+@State private var dragStart: CGFloat?
+
+    var body: some View {
+        GeometryReader { geometry in
+            let fraction = tab.splitFractions[splitID] ?? 0.5
+            if direction.isHorizontal {
+                HStack(spacing: 0) {
+                    first.frame(width: geometry.size.width * fraction)
+                    divider(total: geometry.size.width)
+                    second.frame(maxWidth: .infinity)
+                }
+            } else {
+                VStack(spacing: 0) {
+                    first.frame(height: geometry.size.height * fraction)
+                    divider(total: geometry.size.height)
+                    second.frame(maxHeight: .infinity)
+                }
+            }
+        }
+    }
+
+    private func divider(total: CGFloat) -> some View {
+        Rectangle()
+            .fill(.clear)
+            .frame(width: direction.isHorizontal ? 8 : nil, height: direction.isHorizontal ? nil : 8)
+            .contentShape(Rectangle())
+            .overlay { Divider() }
+            .gesture(DragGesture().onChanged { value in
+            let start = dragStart ?? (tab.splitFractions[splitID] ?? 0.5)
+            dragStart = start
+            let delta = direction.isHorizontal ? value.translation.width : value.translation.height
+            tab.splitFractions[splitID] = min(0.8, max(0.2, start + delta / max(total, 1)))
+        }.onEnded { _ in dragStart = nil })
+            .accessibilityLabel("Resize terminal split")
     }
 }

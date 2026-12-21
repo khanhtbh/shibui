@@ -1303,7 +1303,7 @@ private final class HitCounter: @unchecked Sendable {
     let empty = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     let store = ThemeStore(bundled: ThemeStore.shared.bundled, user: empty)
     #expect(store.errors.isEmpty, "\(store.errors)")
-    #expect(store.themes.map(\.name) == ["System", "Catppuccin", "Dracula", "Dusk", "Forest", "Gruvbox", "Nord", "Ocean", "One", "Tokyo Night"])
+    #expect(store.themes.map(\.name) == ["System", "Black", "Catppuccin", "Dracula", "Dusk", "Forest", "Gruvbox", "Nord", "Ocean", "One", "Tokyo Night"])
     let kinds: [SyntaxToken.Kind] = [.keyword, .string, .number, .type, .attribute, .call, .comment]
     for theme in store.themes {
         for variant in [theme.light, theme.dark] {
@@ -1337,7 +1337,7 @@ private final class HitCounter: @unchecked Sendable {
     try write("target.data", #"{"name":"Via link","light":\#(variant())}"#)
     try FileManager.default.createSymbolicLink(at: dir.appending(path: "i.json"), withDestinationURL: dir.appending(path: "target.data"))
     let store = ThemeStore(bundled: ThemeStore.shared.bundled, user: dir)
-    #expect(store.themes.count == 10)
+    #expect(store.themes.count == 11)
     #expect(!store.themes.contains { $0.name == "Via link" })
     let ocean = store.theme(named: "Ocean")
     // User theme replaced the bundled one; the missing light variant falls back to dark; hex is normalized.
