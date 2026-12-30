@@ -233,7 +233,7 @@ import WebKit
             window.sendEvent(event)
         }
     }
-    // Browser-style tabs start at the card's leading edge (navigator 220 + 8) and are 200 wide.
+    // Browser-style tabs start past the traffic lights (80) and are 200 wide.
     // Click the blank leading padding of each tab.
     // Poll rather than sleep a fixed time: parallel tests can delay layout and event delivery,
     // so a selection click is resent until it lands (selecting is idempotent).
@@ -241,9 +241,9 @@ import WebKit
     func select(x: CGFloat, _ done: () -> Bool) async throws {
         for _ in 0..<10 where !done() { try click(x: x, top: 22); try await settle(done) }
     }
-    try await select(x: 440) { workspace.documentID == second.id }
+    try await select(x: 300) { workspace.documentID == second.id }
     #expect(workspace.documentID == second.id)
-    try await select(x: 250) { workspace.documentID == first.id }
+    try await select(x: 100) { workspace.documentID == first.id }
     #expect(workspace.documentID == first.id)
     if let directory = ProcessInfo.processInfo.environment["SWIFTER_TABS_CAPTURE"] {
         let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
@@ -254,8 +254,8 @@ import WebKit
     try click(x: 900, top: 22)
     #expect(workspace.documents.count == 2)
     #expect(workspace.documentID == first.id)
-    // Second tab spans 428–628; its close button is the trailing 26 points before 4 points of padding.
-    try click(x: 611, top: 22)
+    // Second tab spans 280–480; its close button is the trailing 26 points before 4 points of padding.
+    try click(x: 463, top: 22)
     try await settle { workspace.documents.count == 1 }
     #expect(workspace.documents.count == 1)
     #expect(workspace.documentID == first.id)
@@ -580,7 +580,8 @@ import WebKit
         let top = host.isFlipped ? frame.minY : host.bounds.height - frame.maxY
         #expect(top >= 34 && top <= 46, "Editor top inset should be one shared header, got \(top)")
         #expect(frame.width >= 320)
-        #expect(abs(frame.minX - (sidebar ? 228 : 8)) <= 1, "Editor must follow the shared navigator width and 8-point gutter")
+        #expect(abs(frame.minX - 8) <= 1, "Editor starts at the 8-point gutter")
+        #expect(frame.maxX <= width - (sidebar ? 228 : 8) + 1, "Editor must stop before the navigator on the right")
         if sidebar && preview, let path = ProcessInfo.processInfo.environment["SWIFTER_LAYOUT_CAPTURE"] {
             let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bitmap)
@@ -1003,7 +1004,7 @@ import WebKit
     #expect(empty is WorkspaceView.TitleBarHandle.HandleView)
     #expect(empty.mouseDownCanMoveWindow, "the empty strip must drag the window")
     // A tab must stay a tab, not become part of the draggable handle.
-    #expect(!(try #require(hit(x: 330, top: 20)) is WorkspaceView.TitleBarHandle.HandleView))
+    #expect(!(try #require(hit(x: 180, top: 20)) is WorkspaceView.TitleBarHandle.HandleView)) // tab spans 80–280
     // AppKit would move the window on a press-drag anywhere in the title bar's top 32pt, tabs
     // included, so automatic moving stays off and only the handle moves the window.
     #expect(!window.isMovable)
@@ -1221,7 +1222,7 @@ import WebKit
     defer { window.close() }
     try await Task.sleep(for: .milliseconds(400))
     host.layoutSubtreeIfNeeded()
-    // Tabs are 200pt wide and start at the document card's leading edge (x = 228); the strip's
+    // Tabs are 200pt wide and start past the traffic lights (x = 80); the strip's
     // tab band is 32pt tall on the bottom of a 40pt strip.
     func send(_ type: NSEvent.EventType, x: CGFloat) async throws {
         let point = host.convert(NSPoint(x: x, y: host.isFlipped ? 24 : host.bounds.height - 24), to: nil)
@@ -1231,17 +1232,17 @@ import WebKit
     #expect(workspace.tabs.map(\.id) == ids && workspace.selectedTabID == ids[2])
 
     // Click the first tab: it is selected, and nothing moves.
-    try await send(.leftMouseDown, x: 300)
-    try await send(.leftMouseUp, x: 300)
+    try await send(.leftMouseDown, x: 120)
+    try await send(.leftMouseUp, x: 120)
     #expect(workspace.selectedTabID == ids[0] && workspace.tabs.map(\.id) == ids)
 
     // Drag the first tab into the third slot, one slot at a time.
-    try await send(.leftMouseDown, x: 300)
-    for x in stride(from: 310.0, through: 700, by: 30) { try await send(.leftMouseDragged, x: x) }
+    try await send(.leftMouseDown, x: 120)
+    for x in stride(from: 130.0, through: 550, by: 30) { try await send(.leftMouseDragged, x: x) }
     #expect(workspace.tabs.map(\.id) == [ids[1], ids[2], ids[0]])
     // And back again without releasing: the same drag keeps following the pointer.
-    for x in stride(from: 690.0, through: 260, by: -30) { try await send(.leftMouseDragged, x: x) }
-    try await send(.leftMouseUp, x: 260)
+    for x in stride(from: 540.0, through: 100, by: -30) { try await send(.leftMouseDragged, x: x) }
+    try await send(.leftMouseUp, x: 100)
     #expect(workspace.tabs.map(\.id) == ids)
 }
 
@@ -1380,4 +1381,128 @@ private final class HitCounter: @unchecked Sendable {
     let boxes = try await web.callAsyncJavaScript("await window.renderDocument(source); return Array.from(document.querySelectorAll('li > .task, li > p > .task'), e => e.getAttribute('aria-checked') + e.textContent + (e.getBoundingClientRect().width > 0)).join(' ')", arguments: ["source": source], in: nil, contentWorld: .page)
     #expect(boxes as? String == "false☐true true☑true false☐true true☑true false☐true false☐true false☐true")
     #expect(try await web.evaluateJavaScript("document.querySelector('#content > p').textContent") as? String == "[ ] prose")
+}
+
+@Test func sqliteReaderIsReadOnlyAndCapped() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".db")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let setup = Process()
+    setup.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+    setup.arguments = [url.path, "CREATE TABLE \"a\"\"b\"(id INTEGER, name TEXT); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<600) INSERT INTO \"a\"\"b\" SELECT i, CASE WHEN i=1 THEN NULL ELSE 'x' END FROM n;"]
+    try setup.run(); setup.waitUntilExit()
+    let reader = try SQLiteReader(url: url)
+    #expect(try reader.tables() == ["a\"b"])
+    let all = try reader.query("SELECT * FROM " + SQLiteReader.quoted("a\"b"))
+    #expect(all.header == ["id", "name"] && all.rows.count == SQLiteReader.rowLimit && all.truncated)
+    #expect(all.rows[0] == ["1", nil])
+    #expect(throws: (any Error).self) { try reader.query("DELETE FROM \"a\"\"b\"") }
+    #expect(try reader.query("SELECT count(*) FROM \"a\"\"b\"").rows == [["600"]])
+    let text = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".db")
+    try Data("not a database".utf8).write(to: text)
+    defer { try? FileManager.default.removeItem(at: text) }
+    #expect(throws: (any Error).self) { try SQLiteReader(url: text) }
+}
+
+@Test @MainActor func sessionSnapshotRoundTripsAndSkipsMissingFiles() throws {
+    let suite = "Shibui.Session.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let a = dir.appendingPathComponent("a.swift"), b = dir.appendingPathComponent("b.swift")
+    try "let a = 1\n".write(to: a, atomically: true, encoding: .utf8)
+    try "let b = 2\nlet c = 3\n".write(to: b, atomically: true, encoding: .utf8)
+    let source = Workspace()
+    source.recordsRecents = true
+    source.load(a); source.load(b)
+    source.documents[0].caret = (1, 5)
+    source.currentDocument?.caret = (2, 4)
+    SessionSnapshot.save([source], to: defaults)
+    SessionSnapshot.save([], to: defaults) // an empty save keeps the previous session
+    let saved = try #require(SessionSnapshot.load(from: defaults).first)
+    #expect(saved.files.map(\.url.lastPathComponent) == ["a.swift", "b.swift"] && saved.selected?.lastPathComponent == "b.swift")
+    #expect(saved.files.map(\.line) == [1, 2] && saved.files.map(\.column) == [5, 4])
+    let restored = Workspace()
+    saved.apply(to: restored)
+    #expect(restored.documents.map { $0.initialReveal.map { [$0.line, $0.column] } } == [[1, 5], [2, 4]])
+    #expect(restored.currentDocument?.fileURL?.lastPathComponent == "b.swift")
+    try FileManager.default.removeItem(at: a)
+    let target = Workspace()
+    saved.apply(to: target)
+    #expect(target.documents.compactMap(\.fileURL?.lastPathComponent) == ["b.swift"])
+}
+
+@Test @MainActor func commandPaletteListsEnabledMenuLeavesWithShortcuts() {
+    let main = NSMenu()
+    main.addItem(withTitle: "App", action: nil, keyEquivalent: "").submenu = NSMenu()
+    let file = NSMenuItem(title: "File", action: nil, keyEquivalent: ""); file.submenu = NSMenu(title: "File"); main.addItem(file)
+    let save = file.submenu!.addItem(withTitle: "Save", action: #selector(NSDocument.save(_:)), keyEquivalent: "s")
+    save.target = NSApp; save.keyEquivalentModifierMask = [.command, .shift]
+    file.submenu!.addItem(.separator())
+    let off = file.submenu!.addItem(withTitle: "Off", action: nil, keyEquivalent: ""); off.isEnabled = false
+    file.submenu!.autoenablesItems = false
+    let items = CommandPaletteItem.commands(in: main)
+    #expect(items.map(\.title) == ["File › Save"])
+    #expect(items.first?.shortcut == "⇧⌘S")
+}
+
+@Test @MainActor func previewSurvivesTabSwitchesAndCatchesUpWhileHidden() async throws {
+    let workspace = Workspace()
+    let document = EditorDocument(text: "# One", fileURL: URL(fileURLWithPath: "/tmp/warm.md"))
+    workspace.documents.append(document)
+    workspace.tabOrder.append(document.id)
+    workspace.openPreviewTab(document)
+    func wait(_ ready: () -> Bool) async throws {
+        for _ in 0..<60 where !ready() { try await Task.sleep(for: .milliseconds(100)) }
+    }
+    try await wait { workspace.markdownSource == "# One" }
+    #expect(workspace.markdownSource == "# One" && workspace.previewShowing)
+    // Editor tab of the same document: the preview is hidden but stays mounted with its output.
+    workspace.select(document)
+    #expect(!workspace.previewShowing && workspace.previewMounted && workspace.markdownSource == "# One")
+    // Back to the preview tab with no edits: nothing is re-rendered.
+    workspace.select(document, asPreview: true)
+    #expect(workspace.markdownSource == "# One" && workspace.status != "Rendering preview...")
+    // Edit while the preview tab is in the background: it catches up after the idle delay.
+    workspace.select(document)
+    document.text = "# Two"
+    workspace.changed()
+    try await Task.sleep(for: .milliseconds(800))
+    #expect(workspace.markdownSource == "# One")
+    try await wait { workspace.markdownSource == "# Two" }
+    #expect(workspace.markdownSource == "# Two")
+    await workspace.shutdown()
+}
+
+@Test @MainActor func verticalDividerReportsWholeDragInSwiftUIDirection() throws {
+    let divider = ResizeCursorRegion.CursorView(frame: NSRect(x: 0, y: 0, width: 100, height: 8))
+    divider.axis = .vertical
+    var live: [CGFloat] = [], final: CGFloat?
+    divider.drag = { live.append($0) }
+    divider.dragEnded = { final = $0 }
+    func mouse(_ kind: NSEvent.EventType, _ y: CGFloat) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(with: kind, location: CGPoint(x: 50, y: y), modifierFlags: [], timestamp: 0,
+                                        windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+    divider.mouseDown(with: try mouse(.leftMouseDown, 50))
+    divider.mouseDragged(with: try mouse(.leftMouseDragged, 40))
+    divider.mouseDragged(with: try mouse(.leftMouseDragged, 30))
+    divider.mouseUp(with: try mouse(.leftMouseUp, 30))
+    #expect(live == [10, 20] && final == 20) // pointer moved down 20pt in window coordinates
+}
+
+@Test @MainActor func workspaceHostSwitchesAndClosesWorkspacesInOneWindow() async {
+    let host = WorkspaceHost()
+    let first = host.active
+    let second = host.add()
+    #expect(host.all.count == 2 && host.active === first)
+    second.focusWindow() // "already open" paths switch workspace instead of focusing a window
+    #expect(host.active === second)
+    host.cycle(1)
+    #expect(host.active === first)
+    await host.close(second)
+    #expect(host.all.count == 1 && host.active === first)
+    await host.close(first) // the window always keeps one workspace
+    #expect(host.all.count == 1 && host.active !== first && first.host === host)
 }

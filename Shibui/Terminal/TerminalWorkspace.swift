@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import SwiftTerm
 
 enum SplitDirection: String, CaseIterable, Identifiable {
     case left, right, up, down
@@ -12,14 +13,46 @@ enum SplitDirection: String, CaseIterable, Identifiable {
 
 @MainActor @Observable final class TerminalTab: Identifiable {
     let id = UUID()
-    var title: String
+    /// The user's name for the tab (Rename…) wins over the shell's title, which wins over "Terminal N".
+    var customTitle: String?
+    var shellTitle: String?
+    let defaultTitle: String
+    var title: String {
+        get { customTitle ?? shellTitle ?? defaultTitle }
+        set { customTitle = newValue }
+    }
+    /// Exit status of the last finished command (OSC 133;D) or of an exited pane; nil while unknown.
+    var lastExit: Int32?
+    /// Run time of that command, when the shell marked its start (OSC 133;C).
+    var lastDuration: Duration?
+    /// Tab badge: "✘ 1", "12s" or "✘ 1 · 12s"; durations under 2 s are not shown.
+    var resultBadge: String? {
+        let failed = lastExit.flatMap { $0 == 0 ? nil : "✘ \($0)" }
+        let took = lastDuration.flatMap { $0 < .seconds(2) ? nil : Self.format($0) }
+        let parts = [failed, took].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+    static func format(_ duration: Duration) -> String {
+        let seconds = Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+        if seconds < 60 { return seconds < 10 ? String(format: "%.1fs", seconds) : "\(Int(seconds))s" }
+        let minutes = Int(seconds) / 60
+        return minutes < 60 ? "\(minutes)m \(Int(seconds) % 60)s" : "\(minutes / 60)h \(minutes % 60)m"
+    }
+    /// Most urgent OSC 7501 state across this tab's panes; nil when no program reports one.
+    private(set) var programState: TerminalProgramStatusState?
+    /// A pane rang the bell, posted a notification, or its agent became blocked/done/error while you were
+    /// looking elsewhere. Cleared when you look at the tab.
+    // ponytail: event-based, so an agent still blocked after you glanced at it shows no dot; derive it from
+    // programState too if that turns out to matter.
+    var needsAttention = false
+    fileprivate var onAttention: ((Bool) -> Void)?
     let directory: URL
     fileprivate(set) var session = TerminalSession()
     fileprivate(set) var splits: [(session: TerminalSession, direction: SplitDirection, target: TerminalSession)] = []
     fileprivate(set) var isClosing = false
     private(set) var focusedIndex = 0
     private(set) var focusRequest = UUID()
-    fileprivate var splitFractions: [ObjectIdentifier: CGFloat] = [:]
+    fileprivate(set) var splitFractions: [ObjectIdentifier: CGFloat] = [:]
 
     var sessions: [TerminalSession] { [session] + splits.map(\.session) }
     var focusedSession: TerminalSession { sessions[min(focusedIndex, sessions.count - 1)] }
@@ -29,11 +62,23 @@ enum SplitDirection: String, CaseIterable, Identifiable {
             guard let self, let pane else { return }
             self.didFocus(pane)
         }
+        pane.onTitle = { [weak self, weak pane] title in
+            guard let self, pane === self.focusedSession else { return }
+            self.shellTitle = title
+        }
+        pane.onCommandFinished = { [weak self] code, took in self?.lastExit = code; self?.lastDuration = took }
+        pane.onExit = { [weak self] code in self?.lastExit = code; self?.lastDuration = nil }
+        pane.onAttention = { [weak self] bell in self?.onAttention?(bell) }
+        pane.onProgramState = { [weak self] in
+            guard let self else { return }
+            programState = sessions.compactMap(\.programState).max { TerminalSession.urgency($0) < TerminalSession.urgency($1) }
+        }
     }
 
     private func didFocus(_ pane: TerminalSession) {
         let index = sessions.firstIndex(where: { $0 === pane }) ?? 0
         if focusedIndex != index { focusedIndex = index }
+        if needsAttention { needsAttention = false }
     }
 
     func requestFocus(_ pane: TerminalSession) {
@@ -54,7 +99,7 @@ enum SplitDirection: String, CaseIterable, Identifiable {
     }
 
     init(title: String, directory: URL) {
-        self.title = title
+        self.defaultTitle = title
         self.directory = directory
         observeFocus(of: session)
     }
@@ -65,13 +110,29 @@ enum SplitDirection: String, CaseIterable, Identifiable {
     var selectedID: UUID?
     var visible = false
     var error: String?
+    /// Set by the owning workspace: whether the tab is on screen in the key window right now.
+    @ObservationIgnored var isShown: (TerminalTab) -> Bool = { _ in false }
+    static let attentionSoundKey = "terminal.attentionSound"
+    @ObservationIgnored var playAttentionSound: () -> Void = {
+        if UserDefaults.standard.object(forKey: TerminalWorkspaceModel.attentionSoundKey) as? Bool ?? true { NSSound(named: "Glass")?.play() }
+    }
+
+    /// On screen: a bell beeps as in any terminal and nothing else happens. Elsewhere: one sound and a dot
+    /// until you look, however many more bells or reports follow.
+    func raiseAttention(_ tab: TerminalTab, bell: Bool) {
+        if isShown(tab) { if bell { NSSound.beep() }; return }
+        guard !tab.needsAttention else { return }
+        tab.needsAttention = true
+        playAttentionSound()
+    }
+
     /// Set by the owning workspace: opens a file clicked in terminal output at its line and column.
     @ObservationIgnored var openFile: ((URL, Int, Int) -> Void)?
     var hasRunningSessions: Bool { tabs.contains { $0.sessions.contains(where: \.isRunning) } }
     var selectedTab: TerminalTab? { tabs.first { $0.id == selectedID } }
 
-    func openTerminal(in workspace: Workspace) {
-        let directory = workspace.workspaceRoot ?? FileManager.default.homeDirectoryForCurrentUser
+    func openTerminal(in workspace: Workspace, at directory: URL? = nil) {
+        let directory = directory ?? workspace.workspaceRoot ?? FileManager.default.homeDirectoryForCurrentUser
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
         do {
             try addTerminal(directory: directory, executable: URL(fileURLWithPath: shell), arguments: ["-l"])
@@ -81,6 +142,7 @@ enum SplitDirection: String, CaseIterable, Identifiable {
     func addTerminal(directory: URL, executable: URL, arguments: [String]) throws {
         let tab = TerminalTab(title: "Terminal \(tabs.count + 1)", directory: directory)
         tab.session.onOpenFile = openFile
+        tab.onAttention = { [weak self, weak tab] bell in if let self, let tab { self.raiseAttention(tab, bell: bell) } }
         try tab.session.start(executable: executable, arguments: arguments, directory: directory)
         tabs.append(tab)
         selectedID = tab.id
@@ -89,6 +151,7 @@ enum SplitDirection: String, CaseIterable, Identifiable {
 
     func select(_ tab: TerminalTab) {
         selectedID = tab.id
+        tab.needsAttention = false
         tab.requestFocus(tab.focusedSession)
     }
 
@@ -124,8 +187,10 @@ enum SplitDirection: String, CaseIterable, Identifiable {
     func confirmStop() -> Bool {
         guard hasRunningSessions else { return true }
         let alert = NSAlert()
-        alert.messageText = "Close running terminals?"
-        alert.informativeText = "Running commands will be interrupted. Background processes started from these terminals may keep running."
+        let running = tabs.filter { $0.sessions.contains(where: \.isRunning) }.map(\.title)
+        alert.messageText = running.count == 1 ? "Close running terminal?" : "Close \(running.count) running terminals?"
+        alert.informativeText = "This stops: " + running.joined(separator: ", ")
+            + ".\nRunning commands will be interrupted. Background processes started from these terminals may keep running."
         alert.addButton(withTitle: "Close Terminals")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
@@ -318,39 +383,60 @@ private struct TerminalSplitContainer: View {
     let direction: SplitDirection
     let first: AnyView
     let second: AnyView
-@State private var dragStart: CGFloat?
+    @State private var dragStart: CGFloat?
 
     var body: some View {
         GeometryReader { geometry in
+            let total = direction.isHorizontal ? geometry.size.width : geometry.size.height
             let fraction = tab.splitFractions[splitID] ?? 0.5
             if direction.isHorizontal {
                 HStack(spacing: 0) {
                     first.frame(width: geometry.size.width * fraction)
-                    divider(total: geometry.size.width)
+                    divider(total: total, fraction: fraction)
                     second.frame(maxWidth: .infinity)
                 }
             } else {
                 VStack(spacing: 0) {
                     first.frame(height: geometry.size.height * fraction)
-                    divider(total: geometry.size.height)
+                    divider(total: total, fraction: fraction)
                     second.frame(maxHeight: .infinity)
                 }
             }
         }
     }
 
-    private func divider(total: CGFloat) -> some View {
-        Rectangle()
-            .fill(.clear)
+    static func clamped(_ fraction: CGFloat) -> CGFloat { min(0.8, max(0.2, fraction)) }
+
+    /// Live resize: the terminals coalesce reflow per frame while the divider is held.
+    private func divider(total: CGFloat, fraction: CGFloat) -> some View {
+        TerminalDivider(axis: direction.isHorizontal ? .horizontal : .vertical,
+                        drag: { offset in
+                            let start = dragStart ?? fraction
+                            dragStart = start
+                            tab.splitFractions[splitID] = Self.clamped(start + offset / max(total, 1))
+                        },
+                        ended: { _ in dragStart = nil })
             .frame(width: direction.isHorizontal ? 8 : nil, height: direction.isHorizontal ? nil : 8)
-            .contentShape(Rectangle())
-            .overlay { Divider() }
-            .gesture(DragGesture().onChanged { value in
-            let start = dragStart ?? (tab.splitFractions[splitID] ?? 0.5)
-            dragStart = start
-            let delta = direction.isHorizontal ? value.translation.width : value.translation.height
-            tab.splitFractions[splitID] = min(0.8, max(0.2, start + delta / max(total, 1)))
-        }.onEnded { _ in dragStart = nil })
+            .overlay { Divider().allowsHitTesting(false) }
+            .accessibilityElement()
             .accessibilityLabel("Resize terminal split")
+            .accessibilityValue("\(Int(fraction * 100)) percent")
+            .accessibilityAdjustableAction { change in
+                let step: CGFloat = change == .increment ? 0.05 : change == .decrement ? -0.05 : 0
+                tab.splitFractions[splitID] = Self.clamped(fraction + step)
+            }
+    }
+}
+
+/// AppKit divider: owns the press, so the resize cursor holds for the whole drag.
+private struct TerminalDivider: NSViewRepresentable {
+    let axis: ResizeCursorAxis
+    let drag: (CGFloat) -> Void
+    let ended: (CGFloat) -> Void
+    func makeNSView(context: Context) -> ResizeCursorRegion.CursorView { ResizeCursorRegion.CursorView() }
+    func updateNSView(_ view: ResizeCursorRegion.CursorView, context: Context) {
+        if view.axis != axis { view.axis = axis; view.window?.invalidateCursorRects(for: view) }
+        view.drag = drag
+        view.dragEnded = ended
     }
 }

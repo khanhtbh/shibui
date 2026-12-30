@@ -154,6 +154,7 @@ struct WorkspaceSearchView: View {
             Divider()
             results
             footer
+            KeyHints(hints: [("↑↓", "move"), ("↩", "open"), ("esc", "close")])
         }
         .frame(minWidth: 300, idealWidth: 420, maxWidth: .infinity, minHeight: 240, maxHeight: .infinity)
         .onAppear {

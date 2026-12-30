@@ -5,6 +5,7 @@ enum StartupContent: String, CaseIterable {
 case welcome = "Welcome"
 case untitled = "Untitled file"
 case terminal = "Terminal"
+case restore = "Last session"
 }
 
 struct PreferencesView: View {
@@ -18,6 +19,8 @@ struct PreferencesView: View {
     @AppStorage("editor.tabWidth") private var tabWidth = 4
     @AppStorage("editor.wrap") private var wrap = true
 @AppStorage("terminal.inactivePaneDim") private var inactivePaneDim = true
+    @AppStorage(TerminalWorkspaceModel.attentionSoundKey) private var attentionSound = true
+    @AppStorage(WorkspacePlacement.key) private var workspacePlacement = WorkspacePlacement.sidebar.rawValue
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     private let themes = ThemeStore.shared
 
@@ -30,8 +33,12 @@ struct PreferencesView: View {
                 Picker("Appearance", selection: $mode) {
                     ForEach(AppearanceMode.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
                 }.pickerStyle(.segmented)
+                Picker("Workspaces", selection: $workspacePlacement) {
+                    ForEach(WorkspacePlacement.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
+                }.pickerStyle(.segmented)
                 Toggle("Translucent window", isOn: $glass)
 Toggle("Dim inactive terminal panes", isOn: $inactivePaneDim)
+                Toggle("Play a sound when a terminal needs attention", isOn: $attentionSound)
                 LabeledContent("Theme tint") {
                     HStack(spacing: 8) {
                         Image(systemName: "circle.dotted").help("Desktop color")

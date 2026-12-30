@@ -1,16 +1,28 @@
 import AppKit
 import SwiftUI
 
+enum ResizeCursorAxis {
+    case horizontal, vertical
+}
+
 struct ResizeCursorRegion: NSViewRepresentable {
+    var axis: ResizeCursorAxis = .horizontal
     var adjust: (CGFloat) -> Void
 
     func makeNSView(context: Context) -> CursorView { CursorView() }
-    func updateNSView(_ view: CursorView, context: Context) { view.adjust = adjust }
+    func updateNSView(_ view: CursorView, context: Context) { view.axis = axis; view.adjust = adjust }
 
     final class CursorView: NSView {
+        var axis: ResizeCursorAxis = .horizontal
         var adjust: ((CGFloat) -> Void)?
+        /// Whole-drag callbacks: offset along the axis since mouse-down (SwiftUI direction: right/down
+        /// positive), then the final offset on release.
+        var drag: ((CGFloat) -> Void)?
+        var dragEnded: ((CGFloat) -> Void)?
         private var lastX: CGFloat?
+        private var origin: CGFloat?
         private var tracking: NSTrackingArea?
+        private var cursor: NSCursor { axis == .horizontal ? .resizeLeftRight : .resizeUpDown }
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
@@ -19,17 +31,57 @@ struct ResizeCursorRegion: NSViewRepresentable {
             addTrackingArea(area)
             tracking = area
         }
-        override func resetCursorRects() { addCursorRect(visibleRect, cursor: .resizeLeftRight) }
-        override func cursorUpdate(with event: NSEvent) { NSCursor.resizeLeftRight.set() }
+        override func resetCursorRects() { addCursorRect(visibleRect, cursor: cursor) }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func cursorUpdate(with event: NSEvent) { cursor.set() }
         // Neighbouring NSTextView/WKWebView re-assert their own cursor on mouse moves, so claim it too.
-        override func mouseMoved(with event: NSEvent) { NSCursor.resizeLeftRight.set() }
-        override func mouseDown(with event: NSEvent) { lastX = event.locationInWindow.x }
+        override func mouseMoved(with event: NSEvent) { cursor.set() }
+        /// Window y grows upward; SwiftUI's grows downward.
+        private func position(_ event: NSEvent) -> CGFloat {
+            axis == .horizontal ? event.locationInWindow.x : -event.locationInWindow.y
+        }
+        /// True while any divider is dragged. Terminals read it as a live resize, so SwiftTerm
+        /// coalesces their reflow to one per frame instead of one per mouse event (the flicker).
+        @MainActor static var isDragging = false
+        /// Where the drag loop reads events; tests substitute a scripted sequence.
+        @MainActor static var nextDragEvent: (NSWindow) -> NSEvent? = {
+            $0.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture, inMode: .eventTracking, dequeue: true)
+        }
+
+        /// NSSplitView-style: the drag runs in its own event loop, so no other view (terminal,
+        /// editor, hosting view) sees the mouse and swaps the cursor until the button is released.
+        override func mouseDown(with event: NSEvent) {
+            lastX = position(event)
+            origin = lastX
+            guard let window else { return } // unit tests drive mouseDragged/mouseUp directly
+            Self.isDragging = true
+            window.disableCursorRects()
+            cursor.push()
+            defer {
+                NSCursor.pop()
+                window.enableCursorRects()
+                window.invalidateCursorRects(for: self)
+                Self.isDragging = false
+                lastX = nil
+                origin = nil
+            }
+            while let next = Self.nextDragEvent(window) {
+                if next.type == .leftMouseUp { mouseUp(with: next); break }
+                mouseDragged(with: next)
+            }
+        }
         override func mouseDragged(with event: NSEvent) {
-            let x = event.locationInWindow.x
+            let x = position(event)
             if let lastX { adjust?(x - lastX) }
             lastX = x
+            if let origin { drag?(x - origin) }
+            cursor.set()
         }
-        override func mouseUp(with event: NSEvent) { lastX = nil }
+        override func mouseUp(with event: NSEvent) {
+            if let origin { dragEnded?(position(event) - origin) }
+            lastX = nil
+            origin = nil
+        }
     }
 }
 
@@ -60,13 +112,15 @@ struct WorkspaceView: View {
 
     private var sidebarShown: Bool { workspace.searchVisible || workspace.navigatorVisible }
 
-    /// Leading x of the content cards: after the sidebar and its resize handle, or the 8pt gutter.
-    private var cardLeading: CGFloat {
-        workspace.searchVisible ? 320 : workspace.navigatorVisible ? workspace.sidebarWidth + 8 : 8
-    }
+    /// Leading x of the content cards: the 8pt gutter (the navigator now sits on the right).
+    private let cardLeading: CGFloat = 8
 
-    /// Leading x of the first tab: past the traffic lights and sidebar toggle, else aligned with the card.
-    private var tabLeading: CGFloat { max(cardLeading, ShellAppearance.trafficLightInset + 40) }
+    /// Leading x of the first tab. In a window the workspaces sidebar holds the traffic lights, so tabs
+    /// align with the card; a bare WorkspaceView (tests) leaves room for them.
+    private var tabLeading: CGFloat { sidebarPlaced ? cardLeading : ShellAppearance.trafficLightInset }
+    @AppStorage(WorkspacePlacement.key) private var placement = WorkspacePlacement.sidebar.rawValue
+    /// The workspaces sidebar holds the traffic lights; with the bottom bar (or no host, in tests) the tabs leave room.
+    private var sidebarPlaced: Bool { workspace.host != nil && placement == WorkspacePlacement.sidebar.rawValue }
 
     /// The selected tab is the first visible one and sits flush on the card, so the card's
     /// top-leading corner is squared to join it.
@@ -75,23 +129,13 @@ struct WorkspaceView: View {
     }
 
     var body: some View {
+        HStack(spacing: 0) {
+        if let host = workspace.host, sidebarPlaced { WorkspaceSidebar(host: host) }
         VStack(spacing: 0) {
             // Above the cards so the selected tab covers the card's shadow and seam and the two
             // read as one surface; transparent parts of the strip still show the shadow.
             documentBar.zIndex(1)
         HStack(spacing: 0) {
-            if workspace.searchVisible {
-                WorkspaceSearchView(files: workspace.workspaceFiles, root: workspace.workspaceRoot,
-                                    open: { workspace.open($0, line: $1, column: $2) },
-                                    dismiss: { workspace.searchVisible = false })
-                    .frame(width: 320)
-            } else if workspace.navigatorVisible {
-                ExplorerPane(workspace: workspace)
-                .frame(width: workspace.sidebarWidth)
-                resizeHandle(label: "Navigator width", adjust: { delta in
-                    workspace.sidebarWidth = min(300, max(200, workspace.sidebarWidth + delta))
-                })
-            }
             ZStack {
                 if !workspace.documents.isEmpty {
                     documentCard
@@ -119,8 +163,23 @@ struct WorkspaceView: View {
                         .modifier(WorkspacePaneSurface(fill: editorColor, joinsTab: cardJoinsTab))
                 }
             }
-            .padding([.trailing, .bottom], 8)
-            .padding(.leading, sidebarShown ? 0 : 8)
+            .padding([.leading, .bottom], 8)
+            .padding(.trailing, sidebarShown ? 0 : 8)
+            // Files panel on the right (Herdr-style); the workspaces sidebar owns the left.
+            if workspace.searchVisible {
+                WorkspaceSearchView(files: workspace.workspaceFiles, root: workspace.workspaceRoot,
+                                    open: { workspace.open($0, line: $1, column: $2) },
+                                    dismiss: { workspace.searchVisible = false })
+                    .frame(width: 320)
+            } else if workspace.navigatorVisible {
+                resizeHandle(label: "Navigator width", adjust: { delta in
+                    workspace.sidebarWidth = min(300, max(200, workspace.sidebarWidth - delta))
+                })
+                ExplorerPane(workspace: workspace)
+                .frame(width: workspace.sidebarWidth)
+            }
+        }
+            if let host = workspace.host, !sidebarPlaced { WorkspaceBar(host: host) }
         }
         }
         .frame(minWidth: 900, minHeight: 560)
@@ -139,11 +198,15 @@ struct WorkspaceView: View {
         .tint(Color(nsColor: ThemePalette.color(ThemeStore.shared.theme(named: theme).palette(dark: colorScheme == .dark).accent)))
         .ignoresSafeArea(.container, edges: .top)
         .background(WindowChromeConfiguration())
-        .background(TerminalWindowGuard(workspace: workspace))
         .sheet(isPresented: $workspace.quickOpenVisible) {
             QuickOpenView(files: workspace.availableFiles, root: workspace.workspaceRoot,
                           open: { workspace.load($0); workspace.quickOpenVisible = false },
                           dismiss: { workspace.quickOpenVisible = false })
+        }
+        .sheet(isPresented: $workspace.paletteVisible) {
+            CommandPaletteView(items: NSApp.mainMenu.map { CommandPaletteItem.commands(in: $0) } ?? []
+                               + ThemeStore.shared.themes.map { CommandPaletteItem(title: "Theme › " + $0.name, shortcut: "", action: .theme($0.name)) },
+                               dismiss: { workspace.paletteVisible = false })
         }
         .sheet(isPresented: $workspace.goToLineVisible) {
             GoToLineView { value in
@@ -158,11 +221,17 @@ struct WorkspaceView: View {
         .onChange(of: appearanceMode) { _, value in AppearanceMode.apply(value) }
         // Commits, checkouts and stashes happen in the terminal or another app: re-read git state
         // when this app regains focus and when the terminal pane is put away.
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in workspace.refreshGit() }
-        .onChange(of: workspace.cardCovered) { _, covered in if !covered { workspace.refreshGit(); if workspace.previewShowing { workspace.refresh() } } }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            workspace.refreshGit()
+            workspace.clearSeenAttention()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            if note.object as? NSWindow === workspace.window { workspace.clearSeenAttention() }
+        }
+        .onChange(of: workspace.cardCovered) { _, covered in if !covered { workspace.refreshGit(); workspace.refresh() } }
         .onChange(of: workspace.documents.compactMap(\.fileURL)) { workspace.monitorDocuments() }
         .onChange(of: workspace.visible) { _, value in
-            if workspace.previewShowing { workspace.changed() } else { workspace.suspendPreview() }
+            if workspace.previewMounted { workspace.refresh() } else { workspace.suspendPreview() }
         }
 
             .alert("Shibui", isPresented: Binding(get: { workspace.error != nil }, set: { if !$0 { workspace.error = nil } })) {
@@ -205,15 +274,7 @@ struct WorkspaceView: View {
         /// soft pills on the right, like the reference "Ask AI" button.
         private var documentBar: some View {
             HStack(spacing: 0) {
-                // The toggle (28pt) sits 8pt before the first tab, wherever the tabs start.
-                Color.clear.frame(width: tabLeading - 36, height: 1).accessibilityHidden(true)
-                Button { workspace.navigatorVisible.toggle() } label: { Image(systemName: "sidebar.left") }
-                    .buttonStyle(WorkspaceIconButtonStyle()).foregroundStyle(.secondary)
-                    .help("Toggle navigator (⌘⌥S)").accessibilityLabel("Toggle project navigator")
-                    .accessibilityValue(workspace.navigatorVisible ? "Visible" : "Hidden")
-                    // Tabs sit on the strip's bottom edge; share their band so the centres line up.
-                    .frame(height: Self.documentTabHeight).frame(maxHeight: .infinity, alignment: .bottom)
-                Color.clear.frame(width: 8, height: 1).accessibilityHidden(true)
+                Color.clear.frame(width: tabLeading, height: 1).accessibilityHidden(true)
                 GeometryReader { geometry in
                     let tabs = workspace.tabs
                     let width = geometry.size.width
@@ -256,6 +317,15 @@ struct WorkspaceView: View {
                     .onChange(of: shown.first?.id) { _, value in firstShownTab = value }
                 }
                 .frame(minWidth: 0, maxWidth: .infinity)
+                Button { workspace.navigatorVisible.toggle() } label: {
+                    PaneToggleIcon(edge: .trailing, open: workspace.navigatorVisible || workspace.searchVisible)
+                }
+                    .buttonStyle(WorkspaceIconButtonStyle())
+                    .foregroundStyle(workspace.navigatorVisible ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                    .help(workspace.navigatorVisible ? "Hide files (⌥⌘S)" : "Show files (⌥⌘S)").accessibilityLabel("Toggle project navigator")
+                    .accessibilityValue(workspace.navigatorVisible ? "Visible" : "Hidden")
+                    // Tabs sit on the strip's bottom edge; share their band so the centres line up.
+                    .frame(height: Self.documentTabHeight).frame(maxHeight: .infinity, alignment: .bottom)
             }
             .padding(.trailing, 10)
             .frame(height: ShellAppearance.tabStripHeight, alignment: .bottom)
@@ -281,6 +351,17 @@ struct WorkspaceView: View {
                     }
                     Text(tab.title).lineLimit(1).truncationMode(.middle)
                     if pinned { Image(systemName: "pin.fill").font(.caption2).accessibilityLabel("Pinned") }
+                    if case .terminal(let terminal) = tab, terminal.needsAttention {
+                        Circle().fill(Color.accentColor).frame(width: 6, height: 6)
+                            .help("Needs your attention").accessibilityLabel("Needs attention")
+                    }
+                    if case .terminal(let terminal) = tab, let badge = terminal.resultBadge {
+                        let failed = (terminal.lastExit ?? 0) != 0
+                        Text(badge).font(.caption2).monospacedDigit()
+                            .foregroundStyle(failed ? Color(nsColor: Git.Color.removed) : .secondary)
+                            .help(failed ? "Last command exited with status \(terminal.lastExit ?? 0)" : "Last command run time")
+                            .accessibilityLabel(failed ? "Last command failed, status \(terminal.lastExit ?? 0)" : "Last command took \(badge)")
+                    }
                     if case .document(let doc) = tab {
                         if doc.dirty { Circle().frame(width: 5, height: 5).accessibilityLabel("Unsaved changes") }
                         GitBadge(state: workspace.git.state(of: doc.fileURL))
@@ -320,7 +401,7 @@ struct WorkspaceView: View {
 
     private func resizeHandle(label: String, adjust: @escaping (CGFloat) -> Void) -> some View {
         // Keep the drag target, cursor and keyboard/VoiceOver adjustment, without drawing a grip.
-        ResizeCursorRegion(adjust: adjust).frame(width: 8)
+        ResizeCursorRegion(axis: .horizontal, adjust: adjust).frame(width: 8)
             .help("Drag to resize").accessibilityLabel(label)
             .accessibilityAdjustableAction { direction in
                 switch direction {
@@ -427,9 +508,13 @@ struct WorkspaceView: View {
                         // Behind the handle: an overlay sits above the NSView and wins the cursor.
                         .background { HStack { Divider() } }
                     }
-                    if showPreview || only {
-                        preview.frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(canvasColor)
+                    // One slot whether shown or kept warm (its preview tab is open but not focused), so
+                    // switching tabs never rebuilds the web view. Hidden = zero width, like the editor above.
+                    let shown = showPreview || only
+                    if shown || workspace.previewMounted {
+                        preview.frame(maxWidth: shown ? .infinity : 0, maxHeight: .infinity)
+                            .background(canvasColor).clipped()
+                            .opacity(shown ? 1 : 0).allowsHitTesting(shown).accessibilityHidden(!shown)
                     }
                 }.frame(height: geometry.size.height)
             }
@@ -457,11 +542,13 @@ struct WorkspaceView: View {
                             document.text = value
                             document.dirty = true
                             if document.id == workspace.documentID { workspace.changed() }
-                        }, language: SourceLanguage.detect(document.fileURL), isActive: !workspace.previewOnly && !workspace.cardCovered && document.id == workspace.documentID, reloadVersion: document.reloadVersion, reveal: document.id == workspace.documentID ? workspace.reveal : nil,
+                        }, language: SourceLanguage.detect(document.fileURL), isActive: !workspace.previewOnly && !workspace.cardCovered && document.id == workspace.documentID, reloadVersion: document.reloadVersion, reveal: document.id == workspace.documentID ? workspace.reveal ?? document.initialReveal : nil,
                                     gitMarks: workspace.git.marks(for: document.fileURL),
                                     caretLine: { line in
                                         guard document.id == workspace.documentID else { return }
                                         workspace.git.loadBlame(file: document.fileURL, line: line, dirty: document.dirty)
+                                    }, caretPosition: { line, column in
+                                        if document.caret != (line, column) { document.caret = (line, column) }
                                     }, showPreview: workspace.documentPreview ? { workspace.visible = true } : nil,
                            previewInTab: workspace.documentPreview ? { workspace.openPreviewTab(document) } : nil,
                                     gitHunk: { line, stage in workspace.applyGitHunk(document, line: line, stage: stage) })
@@ -474,14 +561,15 @@ struct WorkspaceView: View {
         }
     }
 
+    /// Re-renders in place (the web view's coordinator skips unchanged source), never rebuilds the page.
     private func renderedDiagram(_ source: String, standalone: Bool) -> some View {
-        let renderID = workspace.markdownRenderID
         let title = standalone ? "Mermaid" : "Markdown + Mermaid"
         return MarkdownPreview(source: source, diagramOnly: standalone) { error in
-            guard workspace.markdownRenderID == renderID, workspace.text == source, workspace.previewShowing else { return }
+            guard workspace.markdownSource == source || workspace.viewerOutput.map({ if case .mermaid(source) = $0 { true } else { false } }) == true,
+                  workspace.previewMounted else { return }
             workspace.diagnostics = error ?? ""
             workspace.status = error == nil ? title : "\(title) preview failed"
-        }.id(renderID)
+        }
     }
 
     private var preview: some View {
@@ -523,9 +611,11 @@ struct WorkspaceView: View {
                         .id(workspace.htmlScriptsAllowed)
                 } else if case .table(let source, let url, let parquet) = workspace.viewerOutput {
                     TabularPreview(source: source, fileURL: url, isParquet: parquet)
+                } else if case .file(let url, let language) = workspace.viewerOutput {
+                    FileViewer(url: url, language: language)
                 } else if case .drawio(let source) = workspace.viewerOutput {
                     MarkdownPreview(source: source, drawio: true) { error in
-                        guard workspace.previewShowing else { return }
+                        guard workspace.previewMounted else { return }
                         workspace.diagnostics = error ?? ""
                         workspace.status = error == nil ? "draw.io diagram" : "draw.io preview failed"
                     }
@@ -535,7 +625,7 @@ struct WorkspaceView: View {
                     renderedDiagram(source, standalone: false)
                 } else {
                     ContentUnavailableView("No preview", systemImage: "doc.text.magnifyingglass",
-                                           description: Text("Preview Markdown, Mermaid, draw.io, CSV, Parquet, HTML, SVG and images here."))
+                                           description: Text("Preview Markdown, Mermaid, draw.io, CSV, Parquet, SQLite, PDF, HTML, SVG, images, audio and video here."))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -548,5 +638,272 @@ struct WorkspaceView: View {
                 }.font(.caption).padding(12)
             }
         }
+    }
+}
+
+/// Herdr-style workspaces sidebar on the window's left: the traffic lights sit in its top band, then
+/// one quiet line per workspace. ⌃⌘S folds it to a rail of letter marks. Recent folders live in the + menu.
+struct WorkspaceSidebar: View {
+    let host: WorkspaceHost
+    @AppStorage(Self.railKey) private var rail = false
+    static let railKey = "workspaces.rail"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Window buttons live in this band; empty space drags the window like a title bar.
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                if !rail { foldButton.padding(.trailing, 6) }
+            }
+            .frame(height: ShellAppearance.tabStripHeight)
+            .background(WorkspaceView.TitleBarHandle())
+            ScrollView {
+                VStack(spacing: rail ? 6 : 1) {
+                    if rail { foldButton.padding(.bottom, 4) }
+                    ForEach(Array(host.all.enumerated()), id: \.element.hostID) { index, item in
+                        row(item, number: index + 1)
+                    }
+                    addMenu.frame(maxWidth: .infinity, alignment: rail ? .center : .leading).padding(.top, 4)
+                }
+                .padding(.horizontal, rail ? 0 : 8).padding(.top, 8).padding(.bottom, 8)
+            }
+            .scrollIndicators(.never)
+        }
+        .frame(width: rail ? ShellAppearance.trafficLightInset : 200)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Workspaces")
+    }
+
+    private var foldButton: some View {
+        Button { rail.toggle() } label: { PaneToggleIcon(edge: .leading, open: !rail) }
+            .buttonStyle(WorkspaceIconButtonStyle()).foregroundStyle(.secondary)
+            .help(rail ? "Expand workspaces (⌃⌘S)" : "Fold workspaces (⌃⌘S)")
+            .accessibilityLabel("Workspaces sidebar")
+            .accessibilityValue(rail ? "Folded" : "Expanded")
+    }
+
+    private var addMenu: some View { AddWorkspaceMenu(host: host, labelled: !rail) }
+
+    @ViewBuilder private func row(_ item: Workspace, number: Int) -> some View {
+        let selected = item === host.active
+        let summary = WorkspaceSummary(item)
+        Button { host.activate(item) } label: {
+            if rail {
+                WorkspaceMark(name: summary.name, size: 32, active: selected)
+                    .overlay(alignment: .bottomTrailing) { if summary.hasDot { statusDot(summary).offset(x: 2, y: 2) } }
+                    .padding(3)
+                    .frame(maxWidth: .infinity)
+            } else {
+                HStack(spacing: 8) {
+                    WorkspaceMark(name: summary.name, size: 20, active: selected)
+                    Text(summary.name).font(.system(size: 12.5, weight: selected ? .medium : .regular)).lineLimit(1).truncationMode(.middle)
+                        .foregroundStyle(selected ? .primary : .secondary)
+                    Spacer(minLength: 0)
+                    if summary.hasDot { statusDot(summary) }
+                }
+                .padding(.horizontal, 6).frame(height: 28)
+                .background(selected ? Color.primary.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
+        // Detail stays one hover away instead of a second line on every row.
+        .help([summary.name, summary.detail, number <= 9 ? "⌃⌘\(number)" : nil].compactMap { $0 }.joined(separator: " · "))
+        .accessibilityLabel(summary.accessibilityLabel)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .contextMenu { WorkspaceMenuItems(host: host, item: item) }
+    }
+
+    private func statusDot(_ summary: WorkspaceSummary) -> some View { WorkspaceStatusDot(summary: summary) }
+}
+
+/// Where the workspace switcher sits: a vertical sidebar on the left (Herdr), or a strip along the bottom.
+enum WorkspacePlacement: String, CaseIterable {
+    case sidebar = "Left sidebar", bottom = "Bottom bar"
+    static let key = "workspaces.placement"
+}
+
+/// One line of workspace chips under the cards; the + menu adds one.
+struct WorkspaceBar: View {
+    let host: WorkspaceHost
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 4) {
+                ForEach(Array(host.all.enumerated()), id: \.element.hostID) { index, item in
+                    chip(item, number: index + 1)
+                }
+                AddWorkspaceMenu(host: host, labelled: host.all.count < 2)
+            }
+            .padding(.horizontal, 8)
+        }
+        .scrollIndicators(.never)
+        .frame(height: 30)
+        .padding(.bottom, 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Workspaces")
+    }
+
+    @ViewBuilder private func chip(_ item: Workspace, number: Int) -> some View {
+        let selected = item === host.active
+        let summary = WorkspaceSummary(item)
+        Button { host.activate(item) } label: {
+            HStack(spacing: 6) {
+                WorkspaceMark(name: summary.name, size: 18, active: selected)
+                Text(summary.name).font(.system(size: 12, weight: selected ? .medium : .regular)).lineLimit(1)
+                    .foregroundStyle(selected ? .primary : .secondary)
+                if summary.hasDot { WorkspaceStatusDot(summary: summary) }
+            }
+            .padding(.leading, 5).padding(.trailing, 9).frame(height: 26)
+            .background(selected ? Color.primary.opacity(0.08) : .clear, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help([summary.name, summary.detail, number <= 9 ? "⌃⌘\(number)" : nil].compactMap { $0 }.joined(separator: " · "))
+        .accessibilityLabel(summary.accessibilityLabel)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .contextMenu { WorkspaceMenuItems(host: host, item: item) }
+    }
+}
+
+/// Add a folder, or reopen a recent one that is not open anywhere.
+struct AddWorkspaceMenu: View {
+    let host: WorkspaceHost
+    var labelled = true
+    private let recents = RecentStore.shared
+
+    private var recentFolders: [URL] {
+        let open = Set(WorkspaceRegistry.shared.all.compactMap { $0.folderURL.map(WorkspaceRegistry.normalized) })
+        return recents.folders.filter { !open.contains(WorkspaceRegistry.normalized($0)) }
+    }
+
+    var body: some View {
+        Menu {
+            Button("Open Folder…") { if let folder = chooseFolder() { host.open(folder) } }
+            if !recentFolders.isEmpty {
+                Section("Recent") {
+                    ForEach(recentFolders, id: \.self) { folder in
+                        Button(folder.lastPathComponent) { host.open(folder) }.help(folder.path)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "plus").font(.system(size: 11, weight: .medium)).frame(width: 18)
+                if labelled { Text("Add workspace").font(.system(size: 12)) }
+            }
+            .foregroundStyle(.tertiary)
+            .padding(.horizontal, labelled ? 6 : 0).frame(height: 26).contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .tint(.secondary) // borderless menus otherwise paint their label in the accent colour
+        .help("Add workspace").accessibilityLabel("Add workspace")
+    }
+}
+
+struct WorkspaceMenuItems: View {
+    let host: WorkspaceHost
+    let item: Workspace
+    var body: some View {
+        Button("Close Workspace") { Task { await host.close(item) } }
+        if let folder = item.folderURL {
+            Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+            Button("Copy Path") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(folder.path, forType: .string) }
+        }
+    }
+}
+
+/// Accent: a terminal needs you. Red: a command failed. Grey: unsaved files. VoiceOver reads them from the row label.
+struct WorkspaceStatusDot: View {
+    let summary: WorkspaceSummary
+    var body: some View {
+        Circle().fill(summary.attention ? Color.accentColor : summary.failed ? Color(nsColor: Git.Color.removed) : Color.secondary)
+            .frame(width: summary.attention ? 7 : 6, height: summary.attention ? 7 : 6)
+    }
+}
+
+/// Window outline with a side panel that is filled when open and only outlined when closed, so the
+/// toggle shows the panel's state as well as which side it is on.
+struct PaneToggleIcon: View {
+    enum Edge { case leading, trailing }
+    let edge: Edge
+    let open: Bool
+
+    var body: some View {
+        let frame = RoundedRectangle(cornerRadius: 3, style: .continuous)
+        ZStack(alignment: edge == .leading ? .leading : .trailing) {
+            frame.strokeBorder(lineWidth: 1.25)
+            if open {
+                UnevenRoundedRectangle(cornerRadii: edge == .leading
+                    ? .init(topLeading: 3, bottomLeading: 3) : .init(bottomTrailing: 3, topTrailing: 3), style: .continuous)
+                    .frame(width: 6)
+            } else {
+                Rectangle().frame(width: 1.25).padding(edge == .leading ? .leading : .trailing, 5)
+            }
+        }
+        .frame(width: 17, height: 13)
+        .animation(.snappy(duration: 0.15), value: open)
+        .accessibilityHidden(true)
+    }
+}
+
+/// What a workspace row shows. Unnamed (no folder) workspaces take their first terminal's folder, as in Herdr.
+@MainActor struct WorkspaceSummary {
+    let name: String
+    let detail: String
+    let dirty: Bool
+    let failed: Bool
+    let attention: Bool
+    var hasDot: Bool { attention || failed || dirty }
+
+    init(_ workspace: Workspace) {
+        let terminalFolder = workspace.terminals.tabs.first?.focusedSession.linkBase
+        if let folder = workspace.folderURL ?? terminalFolder {
+            name = folder.standardizedFileURL.path == FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path ? "~" : folder.lastPathComponent
+        } else { name = "Empty" }
+        let terminals = workspace.terminals.tabs.count
+        let parts = [workspace.git.branchLabel, terminals == 0 ? nil : "\(terminals) terminal\(terminals == 1 ? "" : "s")"].compactMap { $0 }
+        detail = parts.isEmpty ? (workspace.folderURL == nil ? "No folder" : "No terminals") : parts.joined(separator: " · ")
+        dirty = workspace.documents.contains(where: \.dirty)
+        failed = workspace.terminals.tabs.contains { ($0.lastExit ?? 0) != 0 }
+        attention = workspace.terminals.tabs.contains(where: \.needsAttention)
+    }
+
+    var accessibilityLabel: String {
+        [name, detail, attention ? "a terminal needs your attention" : nil, dirty ? "unsaved changes" : nil, failed ? "a terminal command failed" : nil].compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
+/// Frosted glass tile with the workspace's first letter: a blurred, translucent backdrop washed with a
+/// colour stable per name. The active one lifts with a soft shadow; the others sit flat and quieter.
+struct WorkspaceMark: View {
+    let name: String
+    let size: CGFloat
+    var active = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    private static let colors: [Color] = [.blue, .purple, .pink, .red, .indigo, .brown, .teal, .green]
+    private var color: Color {
+        Self.colors[name.unicodeScalars.reduce(0) { $0 &+ Int($1.value) } % Self.colors.count]
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+        let dark = colorScheme == .dark
+        Text(name.first.map { String($0).uppercased() } ?? "?")
+            .font(.system(size: size * 0.5, weight: .semibold, design: .rounded))
+            .foregroundStyle(active ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+            .frame(width: size, height: size)
+            .background {
+                ZStack {
+                    // Reduce Transparency: the system makes materials opaque, and the wash stays readable.
+                    shape.fill(.ultraThinMaterial)
+                    shape.fill(color.opacity(reduceTransparency ? 0.3 : (active ? 0.28 : 0.16)))
+                }
+            }
+            .overlay(shape.strokeBorder(.white.opacity(dark ? 0.16 : 0.55), lineWidth: 0.5))
+            .shadow(color: .black.opacity(active ? (dark ? 0.45 : 0.18) : 0), radius: active ? size * 0.14 : 0, y: active ? size * 0.06 : 0)
+            .animation(.snappy(duration: 0.18), value: active)
+            .accessibilityHidden(true)
     }
 }

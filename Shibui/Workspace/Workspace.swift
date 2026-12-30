@@ -6,7 +6,8 @@ import SwiftUI
     let previewID = UUID()
     var hasPreviewTab = false
     var hasEditorTab = true
-    var isParquet: Bool { SourceLanguage.detect(fileURL) == .parquet }
+    /// Parquet, PDF, media and SQLite: read-only viewer tabs with no text buffer.
+    var isParquet: Bool { SourceLanguage.detect(fileURL).isBinaryViewer }
     var isEditable: Bool { picture == nil && !isParquet }
     var text: String
     var fileURL: URL?
@@ -16,6 +17,10 @@ import SwiftUI
     var externalChange: Data?
     var externalError: String?
     var reloadVersion = 0
+    /// Primary caret, 1-based; shown in the footer and saved with the session.
+    var caret = (line: 1, column: 1)
+    /// Applied once, the first time this document's editor is active (session restore).
+    var initialReveal: EditorReveal?
     var needsSaveConfirmation: Bool { dirty || (fileURL == nil && picture == nil) }
     init(text: String, fileURL: URL? = nil, baseline: Data = Data()) {
         self.text = text
@@ -56,9 +61,23 @@ enum WorkspaceTab: Identifiable {
     /// Set by the window host; recents are only written for real windows, never for test workspaces.
     var recordsRecents = false
     @ObservationIgnored weak var window: NSWindow?
-    func focusWindow() { window?.makeKeyAndOrderFront(nil) }
+    /// The window's workspace list; nil for test workspaces.
+    @ObservationIgnored weak var host: WorkspaceHost?
+    func focusWindow() { if let host { host.activate(self) } else { window?.makeKeyAndOrderFront(nil) } }
     init() {
         terminals.openFile = { [weak self] url, line, column in self?.open(url, line: line, column: column) }
+        terminals.isShown = { [weak self] tab in self?.showing(tab) ?? false }
+    }
+
+    /// The tab is what you are looking at: app active, this window key, this workspace and tab in front.
+    func showing(_ tab: TerminalTab) -> Bool {
+        NSApp.isActive && window?.isKeyWindow == true && (host == nil || host?.active === self)
+            && terminals.visible && !changesVisible && terminals.selectedID == tab.id
+    }
+
+    /// Coming back to the app or window counts as looking at the terminal in front.
+    func clearSeenAttention() {
+        if let tab = terminals.selectedTab, tab.needsAttention, showing(tab) { tab.needsAttention = false }
     }
     var nodes: [ProjectNode] = []
     var projectName = "Shibui"
@@ -191,16 +210,24 @@ func resetLayout() {
         switch tab {
         case .preview(let document): closePreview(document)
         case .document(let document): close(document)
-        case .terminal(let terminal): Task { await closeTerminal(terminal) }
+        case .terminal(let terminal): Task { await closeTerminalTab(terminal) }
         case .changes: closeChanges()
         }
     }
 
-    func openTerminal() {
+    func openTerminal(at directory: URL? = nil) {
         let count = terminals.tabs.count
-        terminals.openTerminal(in: self)
+        terminals.openTerminal(in: self, at: directory)
         if terminals.tabs.count > count, let id = terminals.selectedID { tabOrder.append(id) }
         else if let message = terminals.error { error = message; terminals.error = nil }
+    }
+
+    /// Closes the whole terminal tab, including every split pane. `confirmed` skips the
+    /// running-process prompt, matching the tab-close flow.
+    @discardableResult func closeTerminalTab(_ terminal: TerminalTab, confirmed: Bool = false) async -> Bool {
+        guard await terminals.close(terminal, confirmed: confirmed) else { return false }
+        forgetTab(terminal.id)
+        return true
     }
 
     @discardableResult func closeTerminal(_ terminal: TerminalTab) async -> Bool {
@@ -216,7 +243,13 @@ func resetLayout() {
     var htmlSource: String?
     var htmlScriptsAllowed = false
     var documentPreview: Bool { previewPlugin != nil || currentDocument?.picture != nil }
-    var markdownRenderID = UUID()
+    /// Document and text of the preview output on screen; refresh() skips work when they match.
+    private var renderedKey: Int?
+    private var previewKey: Int { var hasher = Hasher(); hasher.combine(documentID); hasher.combine(text); return hasher.finalize() }
+    var hasPreviewOutput: Bool { markdownSource != nil || htmlSource != nil || viewerOutput != nil }
+    /// The preview stays mounted (hidden when not shown) while the split is on or the document has a
+    /// preview tab, so switching back shows it at once and it can catch up while hidden.
+    var previewMounted: Bool { documentPreview && (visible || previewOnly || currentDocument?.hasPreviewTab == true) }
     var previewPlugin: (any PreviewPlugin)? { currentDocument == nil ? nil : PluginRegistry.builtin.preview(SourceLanguage.detect(fileURL)) }
     var status = "Choose a supported document to preview."
     var error: String?
@@ -225,6 +258,7 @@ func resetLayout() {
     var quickOpenVisible = false
     var searchVisible = false
     var goToLineVisible = false
+    var paletteVisible = false
     private var revision = 0
     private var debounce: Task<Void, Never>?
     private var active: Task<Void, Never>?
@@ -319,13 +353,16 @@ func resetLayout() {
         previewSelected = asPreview
         terminals.visible = false
         changesVisible = false
-        stop()
-        markdownSource = nil
-        diagnostics = ""
-        selectedIndex = index
-        reveal = nil
-        status = SourceLanguage.detect(fileURL).previewDescription
-        if document.picture != nil { status = "Image viewer" }
+        // Same document (its editor/preview tab, or back from a terminal): keep the rendered
+        // preview; refresh() below is a no-op unless the text changed.
+        if document.id != documentID || !hasPreviewOutput {
+            stop()
+            diagnostics = ""
+            selectedIndex = index
+            reveal = nil
+            status = SourceLanguage.detect(fileURL).previewDescription
+            if document.picture != nil { status = "Image viewer" }
+        }
         if previewPlugin != nil {
             automatic = true
             refresh()
@@ -401,21 +438,27 @@ func resetLayout() {
         guard currentDocument != nil else { return }
         revision += 1
         debounce?.cancel()
-        guard previewShowing, automatic, previewPlugin != nil else { return }
-        status = "Waiting for typing pause"
+        guard previewMounted, automatic, previewPlugin != nil else { return }
+        // Shown: render after a short typing pause. Hidden (preview tab not focused, or card covered):
+        // catch up only once the user has been idle for a while, so switching to it is instant.
+        // ponytail: fixed 2 s idle; make it a setting if it feels wrong for big diagrams.
+        let delay: Duration = previewShowing ? .milliseconds(500) : .seconds(2)
+        if previewShowing { status = "Waiting for typing pause" }
         debounce = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            do { try await Task.sleep(for: delay) } catch { return }
             self?.refresh()
         }
     }
 
     func refresh() {
-        guard previewShowing else { return }
+        guard previewMounted else { return }
         guard let plugin = previewPlugin else {
             status = SourceLanguage.detect(fileURL).previewDescription
             return
         }
         debounce?.cancel()
+        let key = previewKey
+        guard key != renderedKey || !hasPreviewOutput else { return }
         if active != nil { pending = true; return }
         pending = false
         let current = revision
@@ -426,13 +469,13 @@ func resetLayout() {
             do {
                 let output = try await plugin.render(request)
                 try Task.checkCancellation()
-                if let self, self.revision == current, self.previewShowing {
+                if let self, self.revision == current, self.previewMounted {
+                    self.renderedKey = key
                     switch output {
                     case .markdown(let source):
                         self.markdownSource = source
-                        self.markdownRenderID = UUID()
                         self.status = "Rendering Markdown..."
-                    case .mermaid, .drawio, .table:
+                    case .mermaid, .drawio, .table, .file:
                         self.viewerOutput = output
                         self.status = plugin.summary
                     case .html(let source):
@@ -449,13 +492,13 @@ func resetLayout() {
             }
             guard let self else { return }
             self.active = nil
-            if self.pending, self.previewShowing { self.refresh() }
+            if self.pending, self.previewMounted { self.refresh() }
         }
     }
 
     func stop() {
         revision += 1
-        markdownRenderID = UUID()
+        renderedKey = nil
         markdownSource = nil
         htmlSource = nil
         viewerOutput = nil
@@ -572,8 +615,10 @@ func resetLayout() {
     }
 
     func openFolder() {
-        guard !terminals.hasRunningSessions else { error = "Close active terminals before switching workspaces."; return }
         guard !openingFolder, let root = chooseFolder() else { return }
+        // In a window, a folder becomes its own workspace unless this one is still empty.
+        if let host { host.open(root); return }
+        guard !terminals.hasRunningSessions else { error = "Close active terminals before switching workspaces."; return }
         openFolder(at: root)
     }
 
@@ -652,9 +697,9 @@ func resetLayout() {
             return
         }
         do {
-            if SourceLanguage.detect(url) == .parquet {
+            if SourceLanguage.detect(url).isBinaryViewer {
                 guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
-                    throw ShibuiError.message("Parquet preview requires a regular file.")
+                    throw ShibuiError.message("This viewer requires a regular file.")
                 }
                 append(EditorDocument(text: "", fileURL: url))
                 if recordsRecents { RecentStore.shared.note(url, .file) }

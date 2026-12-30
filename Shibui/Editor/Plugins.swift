@@ -27,6 +27,7 @@ enum PreviewOutput: Sendable {
     case mermaid(String)
     case drawio(String)
     case table(source: String, url: URL, parquet: Bool)
+    case file(url: URL, language: SourceLanguage)
 }
 
 /// Document viewers only: previews render source without compiling or executing project code.
@@ -54,6 +55,9 @@ struct FilePreviewPlugin: PreviewPlugin {
         case .csv, .parquet:
             guard let url = request.fileURL else { throw ShibuiError.message("Table preview needs a file.") }
             return .table(source: request.source, url: url, parquet: language == .parquet)
+        case .pdf, .media, .sqlite:
+            guard let url = request.fileURL else { throw ShibuiError.message("This viewer needs a file.") }
+            return .file(url: url, language: language)
         default: throw ShibuiError.message("Unsupported preview format.")
         }
     }
@@ -149,6 +153,7 @@ struct MarkdownPreviewPlugin: PreviewPlugin {
             (.javascript, "js jsx mjs cjs"), (.typescript, "ts tsx"), (.python, "py pyw"),
             (.c, "c h"), (.cpp, "cpp cc cxx hpp hxx"), (.csharp, "cs"), (.rust, "rs"),
             (.mermaid, "mmd mermaid"), (.drawio, "drawio"), (.csv, "csv"), (.parquet, "parquet"),
+            (.pdf, "pdf"), (.media, "mp4 mov m4v mp3 m4a wav aiff aif"), (.sqlite, "sqlite sqlite3 db"),
             (.markdown, "md markdown"), (.json, "json jsonc"), (.yaml, "yaml yml"),
             (.html, "html htm xml"), (.svg, "svg"), (.css, "css scss"), (.sql, "sql"),
             (.shell, "sh bash zsh"), (.powershell, "ps1 psm1"), (.plain, "txt")
@@ -159,7 +164,10 @@ struct MarkdownPreviewPlugin: PreviewPlugin {
                                                  FilePreviewPlugin(language: .mermaid, summary: "Mermaid diagram"),
                                                  FilePreviewPlugin(language: .drawio, summary: "draw.io diagram"),
                                                  FilePreviewPlugin(language: .csv, summary: "CSV table"),
-                                                 FilePreviewPlugin(language: .parquet, summary: "Parquet table")])
+                                                 FilePreviewPlugin(language: .parquet, summary: "Parquet table"),
+                                                 FilePreviewPlugin(language: .pdf, summary: "PDF document"),
+                                                 FilePreviewPlugin(language: .media, summary: "Audio / video"),
+                                                 FilePreviewPlugin(language: .sqlite, summary: "SQLite database · read-only")])
         } catch { preconditionFailure("Invalid built-in plugin registration: \(error)") }
     }()
 }

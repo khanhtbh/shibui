@@ -5,6 +5,7 @@ import SwiftUI
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let workspaces = WorkspaceRegistry.shared.all
         guard !workspaces.isEmpty else { return .terminateNow }
+        SessionSnapshot.save(workspaces)
         // Every confirmation happens before anything is stopped, so cancelling in any window
         // leaves all windows exactly as they were.
         for workspace in workspaces {

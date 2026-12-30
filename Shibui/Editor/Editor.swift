@@ -630,6 +630,8 @@ struct SwiftEditor: NSViewRepresentable {
     var gitMarks = Git.LineMarks()
     /// Reports the caret's 1-based line (for blame). Not called while multiple carets are active.
     var caretLine: ((Int) -> Void)? = nil
+    /// Reports the primary caret's 1-based line and column (UTF-16 units) on every selection change.
+    var caretPosition: ((Int, Int) -> Void)? = nil
     /// When set, the editor context menu offers "Preview".
     var showPreview: (() -> Void)? = nil
     var previewInTab: (() -> Void)? = nil
@@ -761,6 +763,7 @@ struct SwiftEditor: NSViewRepresentable {
         (scroll as? CodeScrollView)?.gitMarks = gitMarks
         (scroll as? CodeScrollView)?.gitHunk = gitHunk
         context.coordinator.caretLine = caretLine
+        context.coordinator.caretPosition = caretPosition
         (scroll as? CodeScrollView)?.refreshNavigation()
 
         }
@@ -1109,17 +1112,28 @@ struct SwiftEditor: NSViewRepresentable {
         var tabWidth = 4
         var isActive = true
         var caretLine: ((Int) -> Void)?
+        var caretPosition: ((Int, Int) -> Void)?
         private var lastCaretLine = 0
         private var work: Task<Void, Never>?
         init(changed: @escaping (String) -> Void) { self.changed = changed }
         func textViewDidChangeSelection(_ notification: Notification) {
-            guard isActive, let view, let caretLine, let scroll = view.enclosingScrollView as? CodeScrollView else { return }
+            guard isActive, let view, let scroll = view.enclosingScrollView as? CodeScrollView else { return }
+            reportPosition()
             let selection = view.selectedRange()
+            guard let caretLine else { return }
             guard selection.length == 0, selection.location <= (view.string as NSString).length else { return }
             let line = scroll.outline.line(at: selection.location) + 1
             guard line != lastCaretLine else { return }
             lastCaretLine = line
             caretLine(line)
+        }
+        /// Line from the outline's index, which textDidChange refreshes and then re-reports.
+        private func reportPosition() {
+            guard let caretPosition, let view, let scroll = view.enclosingScrollView as? CodeScrollView else { return }
+            let location = view.selectedRange().location, source = view.string as NSString
+            guard location <= source.length else { return }
+            let start = source.lineRange(for: NSRange(location: location, length: 0)).location
+            caretPosition(scroll.outline.line(at: location) + 1, location - start + 1)
         }
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
             guard !textView.hasMarkedText() else { return false }
@@ -1141,6 +1155,7 @@ struct SwiftEditor: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             guard let view else { return }
             (view.enclosingScrollView as? CodeScrollView)?.updateNavigation(source: view.string, tokens: [], language: nil)
+            if isActive { reportPosition() }
             // `view.string` is a bridged NSString. SwiftUI compares the document text on every
             // update, and comparing bridged strings walks them a character at a time.
             var text = view.string

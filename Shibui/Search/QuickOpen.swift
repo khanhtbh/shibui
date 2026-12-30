@@ -19,6 +19,7 @@ struct GoToLineView: View {
                 Button("Cancel", action: dismiss).keyboardShortcut(.cancelAction)
                 Button("Go") { go(value) }.disabled(!valid).keyboardShortcut(.defaultAction)
             }
+            KeyHints(hints: [("↩", "go"), ("esc", "cancel")]).padding(.horizontal, -12)
         }.padding(20).frame(width: 300).onAppear { focused = true }
     }
 }
@@ -185,6 +186,8 @@ struct QuickOpenView: View {
                     .onChange(of: selection) { _, value in proxy.scrollTo(value) }
                 }
             }
+            Divider()
+            KeyHints(hints: [("↑↓", "move"), ("↩", "open"), ("esc", "close")])
         }
         .frame(width: 560, height: 420)
         // Presented as a sheet, which already gets the system Liquid Glass/sheet material;

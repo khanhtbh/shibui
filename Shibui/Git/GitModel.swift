@@ -214,7 +214,7 @@ struct GitBadge: View {
 }
 
 /// Thin footer on the document card: branch, this file's change counts and blame for the caret line.
-/// Absent entirely when the folder is not a git repository.
+/// Also shows the caret's line and column for editable documents, in or out of a repository.
 struct GitStatusBar: View {
     let git: GitModel
     let document: EditorDocument?
@@ -229,15 +229,18 @@ struct GitStatusBar: View {
     }()
 
     var body: some View {
-        if let branch = git.branchLabel {
+        let caret = document?.isEditable == true ? document?.caret : nil
+        if git.branchLabel != nil || caret != nil {
             let marks = git.marks(for: document?.fileURL)
             let state = git.state(of: document?.fileURL)
             VStack(spacing: 0) {
                 Divider().opacity(0.6)
                 HStack(spacing: 10) {
-                    Label(branch, systemImage: "arrow.triangle.branch")
-                        .labelStyle(.titleAndIcon).lineLimit(1)
-                        .accessibilityLabel("Git branch \(branch)")
+                    if let branch = git.branchLabel {
+                        Label(branch, systemImage: "arrow.triangle.branch")
+                            .labelStyle(.titleAndIcon).lineLimit(1)
+                            .accessibilityLabel("Git branch \(branch)")
+                    }
                     if state == .untracked {
                         Text("Untracked").foregroundStyle(Color(nsColor: Git.Color.added))
                     } else if !marks.isEmpty {
@@ -247,13 +250,18 @@ struct GitStatusBar: View {
                             if marks.removed > 0 { Text("−\(marks.removed)").foregroundStyle(Color(nsColor: Git.Color.removed)) }
                         }
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("\(marks.added) added, \(marks.modified) modified, \(marks.removed) removed hunks")
+                        .accessibilityLabel("\(marks.added) added, \(marks.modified) modified, \(marks.removed) removed hunks since HEAD")
+                        Text("vs HEAD").help("Gutter marks compare the saved file with the last commit")
                     }
                     Spacer(minLength: 8)
                     if let blame = git.blame, document?.dirty == false {
                         Text(blameText(blame)).lineLimit(1).truncationMode(.tail)
                             .help("\(blame.commit.prefix(8)) · \(blame.summary)")
                             .accessibilityLabel("Last change on line \(git.blameLine): \(blameText(blame))")
+                    }
+                    if let caret {
+                        Text("Ln \(caret.line), Col \(caret.column)").monospacedDigit().fixedSize()
+                            .accessibilityLabel("Line \(caret.line), column \(caret.column)")
                     }
                 }
                 .font(.system(size: 11)).foregroundStyle(.secondary)

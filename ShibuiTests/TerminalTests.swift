@@ -33,8 +33,8 @@ struct TerminalTests {
             try await Task.sleep(for: .milliseconds(200))
             host.layoutSubtreeIfNeeded()
             let frame = terminal.convert(terminal.bounds, to: host)
-            #expect(abs(frame.minX - (228 + TerminalPane.horizontalInset)) < 2)
-            #expect(abs(frame.maxX - (size.width - 8 - TerminalPane.horizontalInset)) < 2)
+            #expect(abs(frame.minX - (8 + TerminalPane.horizontalInset)) < 2)
+            #expect(abs(frame.maxX - (size.width - 228 - TerminalPane.horizontalInset)) < 2)
             #expect(frame.height >= 80)
             #expect(frame.minY >= 0 && frame.maxY <= host.bounds.height)
             if let directory = ProcessInfo.processInfo.environment["SWIFTER_WORKSPACE_CAPTURE"] {
@@ -123,6 +123,28 @@ struct TerminalTests {
         #expect(await model.closeAll())
         #expect(!right.isRunning && !model.visible)
     }
+
+    @Test func cmdWCloseTerminalTabClosesAllPanesWithOneConfirmation() async throws {
+        let workspace = Workspace()
+        let fixture = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let model = workspace.terminals
+        try model.addTerminal(directory: fixture, executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["30"])
+        let tab = try #require(model.selectedTab)
+        workspace.select(tab)
+        let sole = tab.session
+        try model.addSplit(to: tab, executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["30"], direction: .right)
+        let second = try #require(tab.splits.last?.session)
+        tab.requestFocus(second)
+        #expect(tab.focusedSession === second)
+        #expect(tab.splits.count == 1)
+        // cmd+w on a split terminal tab closes every pane in that tab, not only the focused pane.
+        #expect(await workspace.closeTerminalTab(tab, confirmed: true))
+        #expect(model.tabs.isEmpty && workspace.tabs.isEmpty && !model.visible)
+        #expect(!sole.isRunning && !second.isRunning)
+    }
+
 
     @Test func unifiedTabsPreserveSelectionAcrossMovesAndPins() async throws {
         let workspace = Workspace()
@@ -300,5 +322,76 @@ extension TerminalTests {
     let split = try #require(menu.items.first)
     _ = NSApp.sendAction(try #require(split.action), to: split.target, from: split)
     #expect(tab.splits.count == 1 && tab.splits.first?.direction == .right)
+    _ = await model.closeAll()
+}
+
+@Test @MainActor func shellTitleExitStatusAndShibuiCommandReachTheTab() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let file = dir.appendingPathComponent("notes.txt")
+    try "a\nb\nc\n".write(to: file, atomically: true, encoding: .utf8)
+    let model = TerminalWorkspaceModel()
+    var opened: (URL, Int, Int)?
+    model.openFile = { opened = ($0, $1, $2) }
+    // Forged request with the wrong token is ignored; the helper's request is honoured.
+    let script = #"printf '\033]7717;forged;/etc/hosts\007'; shibui notes.txt:2:3; printf '\033]2;build: make\007'; printf '\033]133;C\007'; sleep 0.2; printf '\033]133;D;3\007'; sleep 30"#
+    try model.addTerminal(directory: dir, executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script])
+    let tab = try #require(model.selectedTab)
+    #expect(tab.title == "Terminal 1")
+    let deadline = ContinuousClock.now + .seconds(5)
+    while (opened == nil || tab.lastExit == nil || tab.shellTitle == nil) && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(opened?.0.resolvingSymlinksInPath() == file.resolvingSymlinksInPath() && opened?.1 == 2 && opened?.2 == 3, "\(String(describing: opened))")
+    #expect(tab.title == "build: make")
+    #expect(tab.lastExit == 3)
+    // Parse timing of an off-screen PTY is batched, so only presence is checked here.
+    #expect(tab.lastDuration != nil && tab.resultBadge?.hasPrefix("✘ 3") == true)
+    tab.lastDuration = .seconds(75)
+    #expect(tab.resultBadge == "✘ 3 · 1m 15s")
+    tab.lastExit = 0; tab.lastDuration = .milliseconds(12_400)
+    #expect(tab.resultBadge == "12s")
+    tab.title = "Mine"
+    tab.shellTitle = "ignored"
+    #expect(tab.title == "Mine")
+    #expect(ShibuiCommand.path(from: "t;/a b", token: "t") == "/a b")
+    #expect(ShibuiCommand.path(from: "x;/a", token: "t") == nil && ShibuiCommand.path(from: "t;rel", token: "t") == nil)
+    _ = await model.closeAll()
+}
+
+/// Agent status (OSC 7501), bell and notification escapes raise one sound and a dot until the tab is looked at.
+@Test @MainActor func agentStatusBellAndNotificationsRaiseAttentionOnceUntilSeen() async throws {
+    let dir = FileManager.default.temporaryDirectory
+    let model = TerminalWorkspaceModel()
+    var sounds = 0
+    model.playAttentionSound = { sounds += 1 }
+    let agent = #"printf '\033]7501;state=working:app=claude\007'; sleep 0.3; printf '\033]7501;state=blocked:kind=permission\007'; sleep 0.3; printf '\007'; sleep 30"#
+    try model.addTerminal(directory: dir, executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", agent])
+    let tab = try #require(model.selectedTab)
+    // ConEmu progress (9;4) is not a notification; the iTerm2 form is.
+    let notifier = #"printf '\033]9;4;1;50\007'; sleep 0.5; printf '\033]9;Build finished\007'; sleep 30"#
+    try model.addTerminal(directory: dir, executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", notifier])
+    let other = try #require(model.selectedTab)
+    // A plain bell: Claude Code's "terminal_bell" channel and most TUIs.
+    try model.addTerminal(directory: dir, executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", #"sleep 0.2; printf '\007'; sleep 30"#])
+    let bell = try #require(model.selectedTab)
+    // opencode (OpenTUI) only notifies when told which protocol to use; shells get osc777, which counts.
+    try model.addTerminal(directory: dir, executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c",
+        #"[ "$OPENTUI_NOTIFICATION_PROTOCOL" = osc777 ] && printf '\033]777;notify;opencode;Session done\007'; sleep 30"#])
+    let opentui = try #require(model.selectedTab)
+    let deadline = ContinuousClock.now + .seconds(5)
+    while (tab.programState != .blocked || !other.needsAttention || !bell.needsAttention || !opentui.needsAttention) && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    try await Task.sleep(for: .milliseconds(400)) // let the bell after "blocked" arrive too
+    #expect(tab.programState == .blocked && tab.needsAttention)
+    #expect(other.needsAttention && bell.needsAttention && opentui.needsAttention)
+    #expect(sounds == 4, "one sound per tab, not one per bell or report: \(sounds)")
+    model.select(tab)
+    #expect(!tab.needsAttention && other.needsAttention)
+    model.isShown = { $0 === tab }
+    model.raiseAttention(tab, bell: false) // on screen: no dot, no sound
+    #expect(!tab.needsAttention && sounds == 4)
     _ = await model.closeAll()
 }

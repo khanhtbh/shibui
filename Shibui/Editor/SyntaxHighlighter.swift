@@ -14,6 +14,9 @@ struct SourceLanguage: RawRepresentable, Hashable, Sendable, CaseIterable {
     static let mermaid = Self(rawValue: "mermaid"), drawio = Self(rawValue: "drawio")
     static let csv = Self(rawValue: "csv"), parquet = Self(rawValue: "parquet")
     static let svg = Self(rawValue: "svg")
+    static let pdf = Self(rawValue: "pdf"), media = Self(rawValue: "media"), sqlite = Self(rawValue: "sqlite")
+    /// Binary files that open straight into a read-only viewer, never as text.
+    var isBinaryViewer: Bool { [.parquet, .pdf, .media, .sqlite].contains(self) }
     static var allCases: [Self] { PluginRegistry.builtin.languages.map(\.id) }
 
     static func detect(_ url: URL?) -> SourceLanguage {
@@ -29,7 +32,7 @@ struct SourceLanguage: RawRepresentable, Hashable, Sendable, CaseIterable {
         case .python, .yaml, .shell, .powershell: "#"
         case .sql: "--"
         case .mermaid: "%%"
-        case .html, .svg, .css, .json, .markdown, .plain, .drawio, .csv, .parquet: nil
+        case .html, .svg, .css, .json, .markdown, .plain, .drawio, .csv, .parquet, .pdf, .media, .sqlite: nil
         default: "//"
         }
     }
@@ -53,7 +56,7 @@ enum SyntaxHighlighter {
     }
 
     static func builtinTokens(in source: String, language: SourceLanguage) throws -> [SyntaxToken] {
-        guard ![.plain, .csv, .mermaid, .drawio, .parquet].contains(language) else { return [] }
+        guard ![.plain, .csv, .mermaid, .drawio, .parquet, .pdf, .media, .sqlite].contains(language) else { return [] }
         let words: String
         switch language {
         case .swift:

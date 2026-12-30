@@ -20,7 +20,7 @@ struct ChangesView: View {
     var body: some View {
         HStack(spacing: 0) {
             fileList.frame(width: listWidth)
-            ResizeCursorRegion { delta in listWidth = min(480, max(180, listWidth + delta)) }
+            ResizeCursorRegion(axis: .horizontal, adjust: { delta in listWidth = min(480, max(180, listWidth + delta)) })
                 .frame(width: 6).background { HStack { Divider() } }
                 .accessibilityLabel("Changed files width")
             diffPane.frame(maxWidth: .infinity, maxHeight: .infinity)

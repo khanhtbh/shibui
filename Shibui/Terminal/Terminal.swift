@@ -48,6 +48,20 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     /// Relative links resolve here: the start directory, then the shell's OSC 7 directory when it reports one.
     /// Splits inherit the starting directory, not the shell's later OSC 7 reports.
     var linkBase = URL(fileURLWithPath: "/")
+    /// The shell's OSC 0/2 title, sanitized; nil until the shell sends one.
+    var onTitle: ((String) -> Void)?
+    /// A command's exit status (OSC 133;D) and run time since its OSC 133;C, when the shell has prompt integration.
+    var onCommandFinished: ((Int32?, Duration?) -> Void)?
+    /// The program wants you: a bell (`true`), a desktop-notification escape (OSC 9/777/99), or an
+    /// OSC 7501 report moving to blocked, error or done (`false`).
+    var onAttention: ((_ bell: Bool) -> Void)?
+    /// Most urgent OSC 7501 state the program reports (Claude Code and other agent CLIs); nil when none.
+    private(set) var programState: TerminalProgramStatusState?
+    var onProgramState: (() -> Void)?
+    @ObservationIgnored private var commandStart: ContinuousClock.Instant?
+    /// Proves an OSC open request came from the `shibui` helper in this shell, not from printed output.
+    let openToken = UUID().uuidString
+    @ObservationIgnored private var oscObservation: TerminalOscObservation?
 
     @ObservationIgnored private var view: LocalProcessTerminalView?
     @ObservationIgnored private var policy: TerminalPolicy?
@@ -61,6 +75,7 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
         terminalView = nil
         view = nil
         policy = nil
+        oscObservation = nil
         childPID = 0
         isRunning = false
         status = "Terminal closed; detached work may survive"
@@ -93,6 +108,12 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
         terminal.terminalDelegate = policy
         terminal.processDelegate = self
         terminal.process.setHostLogging(directory: nil)
+        oscObservation = terminal.observeOscEvents { [weak self] event in
+            guard [133, ShibuiCommand.oscCode, 9, 99, 777].contains(event.code),
+                  let text = String(bytes: event.payload, encoding: .utf8) else { return }
+            let seen = ContinuousClock.now // when parsed, not when the main actor gets to it
+            Task { @MainActor in self?.handleOsc(code: event.code, text: text, at: seen) }
+        }
         self.policy = policy
         view = terminal
         terminalView = terminal
@@ -110,7 +131,13 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
             environment.removeValue(forKey: key)
         }
         environment["TERM"] = "xterm-256color"
+        // OpenTUI apps (opencode) only send notifications to terminals they recognise; Shibui reads OSC 777.
+        if environment["OPENTUI_NOTIFICATION_PROTOCOL"] == nil { environment["OPENTUI_NOTIFICATION_PROTOCOL"] = "osc777" }
         environment["HISTFILE"] = "/dev/null"
+        environment["SHIBUI_OPEN_TOKEN"] = openToken
+        if let bin = ShibuiCommand.installDirectory() {
+            environment["PATH"] = bin.path + ":" + (environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+        }
         terminal.startProcess(executable: "/bin/sh",
                               args: ["-c", script, "shibui-terminal", directory.path, executable.path] + arguments,
                               environment: environment.map { "\($0.key)=\($0.value)" },
@@ -144,6 +171,38 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
         throw TerminalError.stopTimedOut
     }
 
+    /// blocked > error > done > working > idle, as Herdr ranks a space by its most urgent agent.
+    static func urgency(_ state: TerminalProgramStatusState) -> Int {
+        switch state { case .blocked: 4; case .error: 3; case .done: 2; case .working: 1; case .idle: 0 }
+    }
+
+    fileprivate func updateProgramState(_ records: [TerminalProgramStatus]) {
+        let state = records.map(\.state).max { Self.urgency($0) < Self.urgency($1) }
+        guard state != programState else { return }
+        programState = state
+        onProgramState?()
+        if let state, state == .blocked || state == .error || state == .done { onAttention?(false) }
+    }
+
+    @MainActor fileprivate func handleOsc(code: Int, text: String, at seen: ContinuousClock.Instant) {
+        // iTerm2 (OSC 9, but not ConEmu's 9;4 progress), rxvt/Ghostty (777;notify) and kitty (99) notifications.
+        if code == 9 || code == 99 || code == 777 {
+            if (code == 9 && !text.hasPrefix("4;")) || (code == 777 && text.hasPrefix("notify;")) || code == 99 { onAttention?(false) }
+            return
+        }
+        if code == 133 {
+            // "C" = command started, "D" or "D;<exit>" = finished; other 133 actions are prompt marks.
+            if text == "C" || text.hasPrefix("C;") { commandStart = seen; return }
+            guard text == "D" || text.hasPrefix("D;") else { return }
+            let took = commandStart.map { seen - $0 }
+            commandStart = nil
+            onCommandFinished?(text.split(separator: ";").dropFirst().first.flatMap { Int32($0) }, took)
+        } else if let path = ShibuiCommand.path(from: text, token: openToken),
+                  let hit = TerminalLink.file(path, base: linkBase) {
+            onOpenFile?(hit.url, hit.line, hit.column)
+        }
+    }
+
     func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
     func setTerminalTitle(source: LocalProcessTerminalView, title: String) {}
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
@@ -165,6 +224,7 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
         terminalView = nil
         view = nil
         policy = nil
+        oscObservation = nil
         childPID = 0
         isRunning = false
         self.exitCode = exitCode
@@ -183,7 +243,11 @@ private final class TerminalPolicy: TerminalViewDelegate {
         view?.sizeChanged(source: source, newCols: newCols, newRows: newRows)
     }
     func send(source: TerminalView, data: ArraySlice<UInt8>) { view?.send(source: source, data: data) }
-    func setTerminalTitle(source: TerminalView, title: String) {}
+    func setTerminalTitle(source: TerminalView, title: String) {
+        let clean = String(title.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.prefix(120))
+            .trimmingCharacters(in: .whitespaces)
+        if !clean.isEmpty { session?.onTitle?(clean) }
+    }
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
         guard let directory, let url = directory.hasPrefix("/") ? URL(fileURLWithPath: directory) : URL(string: directory),
               url.isFileURL else { return }
@@ -201,6 +265,8 @@ private final class TerminalPolicy: TerminalViewDelegate {
         }
     }
     func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {}
+    func bell(source: TerminalView) { session?.onAttention?(true) }
+    func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) { session?.updateProgramState(records) }
 }
 
 /// SwiftTerm updates `hasFocus` from its native first-responder methods. Observe it
@@ -210,6 +276,8 @@ private final class TerminalPolicy: TerminalViewDelegate {
     var contextMenuItems: (() -> [NSMenuItem])?
     /// The installed theme variant (compared by content), so SwiftUI updates do not reinstall it.
     var installedTheme: EditorTheme.Variant?
+    /// A divider drag resizes like a window live-resize: SwiftTerm then queues one reflow per frame.
+    override var inLiveResize: Bool { super.inLiveResize || ResizeCursorRegion.CursorView.isDragging }
     override var hasFocus: Bool {
         get { super.hasFocus }
         set {
@@ -277,6 +345,46 @@ enum TerminalLink {
         guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return nil }
         return (url, max(1, numbers.first ?? 1), max(1, numbers.dropFirst().first ?? 1))
     }
+}
+
+/// `shibui <file>[:line[:col]]` in the built-in terminal opens the file in this window. The helper
+/// prints a private OSC carrying the shell's token, so `cat`-ed output cannot forge a request.
+enum ShibuiCommand {
+    static let oscCode = 7717
+    static let script = """
+    #!/bin/sh
+    # Installed by Shibui. Opens files in the Shibui window that owns this terminal.
+    [ -n "$SHIBUI_OPEN_TOKEN" ] || { echo "shibui: run this inside a Shibui terminal" >&2; exit 1; }
+    [ $# -gt 0 ] || { echo "usage: shibui <file>[:line[:column]]..." >&2; exit 2; }
+    for f in "$@"; do
+      case "$f" in /*) p="$f" ;; *) p="$PWD/$f" ;; esac
+      printf '\\033]7717;%s;%s\\007' "$SHIBUI_OPEN_TOKEN" "$p" > /dev/tty
+    done
+    """
+
+    /// `token;path` → path, only when the token matches and the path is an absolute, control-free string.
+    static func path(from payload: String, token: String) -> String? {
+        guard let split = payload.firstIndex(of: ";"), payload[..<split] == token else { return nil }
+        let path = String(payload[payload.index(after: split)...])
+        guard path.hasPrefix("/"), !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return nil }
+        return path
+    }
+
+    /// Writes the helper to Application Support/Shibui/bin (once per launch) and returns that folder.
+    @MainActor static func installDirectory() -> URL? {
+        if let installed { return installed }
+        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
+        let bin = support.appendingPathComponent("Shibui/bin", isDirectory: true)
+        let file = bin.appendingPathComponent("shibui")
+        do {
+            try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+            try Data(script.utf8).write(to: file, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        } catch { return nil }
+        installed = bin
+        return bin
+    }
+    @MainActor private static var installed: URL?
 }
 
 enum TerminalDrop {
