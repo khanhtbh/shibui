@@ -117,3 +117,8 @@ Scope: the agreed list from a review of stencil.so/tern, minus anything needing 
   - The attention test now also covers the opencode path: a shell sees `osc777` and its OSC 777 notify raises attention. Full suite 142/142 on 2 runs.
   - A screenshot of the relaunched Debug app with `workspaces.placement = "Bottom bar"` (set via `defaults`, then removed) shows no left sidebar, tabs after the traffic lights, and the bottom strip.
   - NOT_OBSERVED: real agent sessions, the Settings picker, and the bar with several workspaces.
+
+## Welcome screen and icon follow the workflow (2026-12-31)
+- **Welcome** (`WelcomeView`): shows the app icon instead of a generic glyph. Without a folder: Open Folder as Workspace, New Terminal, Open File; up to four recent folders under RESUME, then files. With a folder: New Terminal, Go to File, Search in Folder, and "Review N Changed Files" (⌃⇧G) only when git reports changes.
+- **Icon** (`scripts/generate-icon.swift`, `Shibui.icns`): frosted shell with a workspace rail (active mark solid), an editor card behind and a dark terminal card in front with a prompt and caret.
+- Verification: Debug build passed; icon rendered and checked at 256/64/32 px. NOT_OBSERVED: the welcome screen in the running app (no screen-capture permission in this shell).

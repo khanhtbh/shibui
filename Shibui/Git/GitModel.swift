@@ -23,6 +23,8 @@ import SwiftUI
     @ObservationIgnored private var watcher: GitWatcher?
     @ObservationIgnored private var changeTask: Task<Void, Never>?
     @ObservationIgnored private var root: URL?
+    @ObservationIgnored private var folder: URL?
+    @ObservationIgnored private var searching = false
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var statusTask: Task<Void, Never>?
     @ObservationIgnored private var marksTasks: [String: Task<Void, Never>] = [:]
@@ -73,11 +75,15 @@ import SwiftUI
         marksTasks.removeAll()
         snapshot = nil; marks = [:]; blame = nil; blameLine = 0
         root = nil; unavailable = true
+        self.folder = folder
         guard let folder else { return }
         let token = generation
+        searching = true
         statusTask = Task { [weak self] in
-            guard let found = await Git.root(for: folder), !Task.isCancelled else { return }
+            let found = await Git.root(for: folder)
             guard let self, self.generation == token else { return }
+            self.searching = false
+            guard let found, !Task.isCancelled else { return }
             self.root = found
             self.unavailable = false
             if let directory = await Git.gitDirectory(for: found), self.generation == token {
@@ -105,6 +111,8 @@ import SwiftUI
     }
 
     func refresh(documents: [(url: URL, lineCount: Int)]) {
+        // Not a repository yet (or git was missing): look again, so a later `git init` is picked up.
+        if root == nil, let folder, !searching { reset(folder: folder); return }
         guard let root, !unavailable else { return }
         let token = generation
         statusTask?.cancel()

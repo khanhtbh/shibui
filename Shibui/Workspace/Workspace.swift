@@ -191,6 +191,14 @@ func resetLayout() {
         if pinnedTabs.remove(id) == nil { pinnedTabs.insert(id) }
     }
 
+    /// ⌃Tab / ⌃⇧Tab: the next or previous tab in strip order, wrapping at the ends.
+    func cycleTab(by step: Int) {
+        let all = tabs
+        guard !all.isEmpty else { return }
+        let current = all.firstIndex { $0.id == selectedTabID } ?? (step > 0 ? -1 : 0)
+        select(all[((current + step) % all.count + all.count) % all.count])
+    }
+
     func select(_ tab: WorkspaceTab) {
         switch tab {
         case .preview(let document): select(document, asPreview: true)
@@ -227,6 +235,13 @@ func resetLayout() {
     @discardableResult func closeTerminalTab(_ terminal: TerminalTab, confirmed: Bool = false) async -> Bool {
         guard await terminals.close(terminal, confirmed: confirmed) else { return false }
         forgetTab(terminal.id)
+        return true
+    }
+
+    /// ⌘W in a terminal tab closes only the focused pane; the last pane takes the tab with it.
+    @discardableResult func closeFocusedPane(_ terminal: TerminalTab, confirmed: Bool = false) async -> Bool {
+        guard await terminals.closePane(terminal.focusedSession, in: terminal, confirmed: confirmed) else { return false }
+        if !terminals.tabs.contains(where: { $0 === terminal }) { forgetTab(terminal.id) }
         return true
     }
 

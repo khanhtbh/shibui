@@ -72,6 +72,10 @@ const measurer = (family, mono = 'monospace') => ({
   }
 });
 
+// Images: only data: URIs (the host inlines local files); remote and file: sources are dropped.
+DOMPurify.addHook('afterSanitizeAttributes', node => {
+  if (node.hasAttribute('src') && !(node.tagName === 'IMG' && /^data:image\//i.test(node.getAttribute('src')))) node.removeAttribute('src');
+});
 let revision = 0;
 window.renderDocument = async (source, style = {}, diagramOnly = false) => {
     ++revision;
@@ -100,8 +104,8 @@ window.renderDocument = async (source, style = {}, diagramOnly = false) => {
       content.replaceChildren(pre);
     } else content.innerHTML = DOMPurify.sanitize(marked.parse(source), {
       USE_PROFILES: { html: true },
-      FORBID_TAGS: ['img', 'video', 'audio', 'iframe', 'style', 'form', 'input', 'button'],
-      FORBID_ATTR: ['style', 'src', 'srcset', 'href', 'target']
+      FORBID_TAGS: ['video', 'audio', 'iframe', 'style', 'form', 'input', 'button', 'source', 'picture'],
+      FORBID_ATTR: ['style', 'srcset', 'href', 'target']
     });
     for (const node of content.querySelectorAll('.math[data-tex]')) {
       temml.render(node.dataset.tex.slice(0, 10000), node, {

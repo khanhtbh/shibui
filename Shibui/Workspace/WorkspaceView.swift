@@ -93,6 +93,8 @@ struct WorkspaceView: View {
     @AppStorage("appearance.shellTint") private var shellTintAmount = ShellAppearance.defaultTint
     @AppStorage("appearance.mode") private var appearanceMode = AppearanceMode.system.rawValue
     @State private var firstShownTab: UUID?
+    /// Horizontal offset of the scrolling tab strip (0 at the start, negative once scrolled).
+    @State private var tabOffset: CGFloat = 0
     @AppStorage("editor.theme") private var theme = "System"
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -277,27 +279,42 @@ struct WorkspaceView: View {
                 Color.clear.frame(width: tabLeading, height: 1).accessibilityHidden(true)
                 GeometryReader { geometry in
                     let tabs = workspace.tabs
-                    let width = geometry.size.width
-                    let overflow = CGFloat(tabs.count) * 200 + 52 > width
-                    let available = width - (overflow ? 88 : 52)
-                    let tabWidth = min(200.0, max(96.0, available / CGFloat(max(1, tabs.count))))
-                    let capacity = max(1, Int(available / tabWidth))
-                    let selected = tabs.firstIndex { $0.id == workspace.selectedTabID } ?? 0
-                    let keep = min(tabs.prefix { workspace.pinnedTabs.contains($0.id) }.count, capacity - 1)
-                    let start = max(keep, selected - (capacity - keep) + 1)
-                    let shown = Array(tabs.prefix(keep)) + tabs.dropFirst(start).prefix(capacity - keep)
-                    HStack(alignment: .bottom, spacing: 0) {
-                        ForEach(Array(shown.enumerated()), id: \.element.id) { index, tab in
-                            tabButton(tab, width: tabWidth, flushLeading: index == 0 && tabLeading == cardLeading,
-                                      separator: index + 1 < shown.count && shown[index + 1].id != workspace.selectedTabID,
-                                      siblings: Set(shown.map(\.id)))
+                    // Tabs end at the editor card's edge, not above the files/search panel. The strip
+                    // already ends 38pt short of the window (toggle + padding); the panel takes the rest.
+                    let panel: CGFloat = workspace.searchVisible ? 320 : workspace.navigatorVisible ? workspace.sidebarWidth + 8 : 0
+                    let available = max(1, geometry.size.width - max(0, panel - 38) - 52)
+                    let layout = TabStripLayout(count: tabs.count, selected: tabs.firstIndex { $0.id == workspace.selectedTabID }, available: available)
+                    let strip = HStack(alignment: .bottom, spacing: 0) {
+                        ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
+                            tabButton(tab, width: layout.widths[index], compact: layout.compact && tab.id != workspace.selectedTabID,
+                                      flushLeading: index == 0 && tabLeading == cardLeading,
+                                      separator: index + 1 < tabs.count && tabs[index + 1].id != workspace.selectedTabID,
+                                      slot: { x in layout.slot(at: x).map { tabs[$0].id } })
                         }
-                        if tabs.count > shown.count {
-                            Menu {
-                                ForEach(tabs) { tab in Button(tab.title) { workspace.select(tab) } }
-                            } label: { LucideIcon(symbol: .tabs).frame(width: 28, height: 28) }
-                                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                                .accessibilityLabel("All open tabs")
+                    }
+                    .coordinateSpace(.named(Self.tabStrip))
+                    HStack(alignment: .bottom, spacing: 0) {
+                        if layout.scrolls {
+                            ScrollViewReader { proxy in
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    // Full strip height plus 1pt below, so the selected tab's shadow
+                                    // and its cover over the card's top hairline are not clipped.
+                                    strip.frame(height: geometry.size.height, alignment: .bottom).padding(.bottom, 1)
+                                        .background(GeometryReader { content in
+                                            Color.clear.preference(key: TabStripOffset.self, value: content.frame(in: .named(Self.tabScroll)).minX)
+                                        })
+                                }
+                                .coordinateSpace(.named(Self.tabScroll))
+                                .onPreferenceChange(TabStripOffset.self) { tabOffset = $0 }
+                                .frame(width: available, height: geometry.size.height + 1).padding(.bottom, -1)
+                                .mask(TabStripFade(leading: tabOffset < -0.5, trailing: tabOffset + layout.widths.reduce(0, +) > available + 0.5))
+                                // After layout, so the first reveal lands too; a nil anchor scrolls only as far as needed.
+                                .task(id: "\(workspace.selectedTabID?.uuidString ?? "")-\(tabs.count)") {
+                                    if let id = workspace.selectedTabID { withAnimation(.snappy(duration: 0.2)) { proxy.scrollTo(id) } }
+                                }
+                            }
+                        } else {
+                            strip
                         }
                         Menu {
                             Button("New File") { Task { @MainActor in workspace.newDocument() } }
@@ -311,10 +328,10 @@ struct WorkspaceView: View {
                         .help("New tab").accessibilityLabel("New tab")
                         .padding(.leading, 4)
                     }
-                    .coordinateSpace(.named(Self.tabStrip))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                    .onAppear { firstShownTab = shown.first?.id }
-                    .onChange(of: shown.first?.id) { _, value in firstShownTab = value }
+                    // The card squares its corner only while the first tab sits at the strip's start.
+                    .onAppear { firstShownTab = tabs.first?.id }
+                    .onChange(of: layout.scrolls && tabOffset < -0.5 ? nil : tabs.first?.id) { _, value in firstShownTab = value }
                 }
                 .frame(minWidth: 0, maxWidth: .infinity)
                 Button { workspace.navigatorVisible.toggle() } label: {
@@ -336,19 +353,41 @@ struct WorkspaceView: View {
 
 
     private static let tabStrip = "tabStrip"
+    private static let tabScroll = "tabScroll"
 
-    private func tabButton(_ tab: WorkspaceTab, width: CGFloat, flushLeading: Bool, separator: Bool, siblings: Set<UUID>) -> some View {
+    @ViewBuilder private func tabIcon(_ tab: WorkspaceTab) -> some View {
+        switch tab {
+        case .document(let doc): FileTypeIcon(url: doc.fileURL)
+        case .preview: Image(systemName: "eye")
+        case .terminal: Image(systemName: "terminal")
+        case .changes: Image(systemName: "arrow.triangle.branch")
+        }
+    }
+
+    /// Icon-only tab: the title moves to the tooltip; a dot keeps unsaved or attention state visible.
+    private func compactLabel(_ tab: WorkspaceTab) -> some View {
+        let dot: Bool = switch tab {
+        case .document(let doc): doc.dirty
+        case .terminal(let terminal): terminal.needsAttention
+        default: false
+        }
+        return Button { workspace.select(tab) } label: {
+            tabIcon(tab).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+                .overlay(alignment: .topTrailing) {
+                    if dot { Circle().fill(Color.accentColor).frame(width: 5, height: 5).padding(7) }
+                }
+        }
+        .buttonStyle(.plain).accessibilityLabel(tab.title)
+        .accessibilityValue(dot ? "Modified or needs attention" : "")
+    }
+
+    private func tabButton(_ tab: WorkspaceTab, width: CGFloat, compact: Bool, flushLeading: Bool, separator: Bool, slot: @escaping (CGFloat) -> UUID?) -> some View {
         let selected = workspace.selectedTabID == tab.id
         let pinned = workspace.pinnedTabs.contains(tab.id)
         return HStack(spacing: 0) {
             Button { workspace.select(tab) } label: {
                 HStack(spacing: 7) {
-                    switch tab {
-                    case .document(let doc): FileTypeIcon(url: doc.fileURL)
-                    case .preview: Image(systemName: "eye")
-                        case .terminal: Image(systemName: "terminal")
-                        case .changes: Image(systemName: "arrow.triangle.branch")
-                    }
+                    tabIcon(tab)
                     Text(tab.title).lineLimit(1).truncationMode(.middle)
                     if pinned { Image(systemName: "pin.fill").font(.caption2).accessibilityLabel("Pinned") }
                     if case .terminal(let terminal) = tab, terminal.needsAttention {
@@ -369,12 +408,14 @@ struct WorkspaceView: View {
                     Spacer(minLength: 0)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(.leading, 12).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
-            Button { workspace.close(tab) } label: {
+                .opacity(compact ? 0 : 1).overlay { if compact { compactLabel(tab) } }
+            if !compact { Button { workspace.close(tab) } label: {
                 Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
                     .frame(width: 26, height: 26).contentShape(Rectangle())
             }.buttonStyle(.plain).foregroundStyle(.secondary).padding(.trailing, 4)
-                .accessibilityLabel("Close \(tab.title)")
+                .accessibilityLabel("Close \(tab.title)") }
         }
+        .help(compact ? tab.title : "")
         .font(.system(size: 12, weight: selected ? .medium : .regular))
         .frame(width: width, height: Self.documentTabHeight)
         .modifier(WorkspaceTabSurface(selected: selected, cardColor: editorColor, showsSeparator: separator, flushLeading: flushLeading))
@@ -391,10 +432,7 @@ struct WorkspaceView: View {
         .highPriorityGesture(DragGesture(minimumDistance: 6, coordinateSpace: .named(Self.tabStrip)).onChanged { value in
             // Re-set on every move: views under the pointer (title-bar handle, editor) reset the cursor.
             NSCursor.closedHand.set()
-            let order = workspace.tabs.map(\.id).filter(siblings.contains)
-            guard width > 0, !order.isEmpty else { return }
-            let target = order[min(order.count - 1, max(0, Int(value.location.x / width)))]
-            if target != tab.id { withAnimation(.snappy(duration: 0.15)) { _ = workspace.moveTab(tab.id, onto: target) } }
+            if let target = slot(value.location.x), target != tab.id { withAnimation(.snappy(duration: 0.15)) { _ = workspace.moveTab(tab.id, onto: target) } }
         }.onEnded { _ in NSCursor.arrow.set() })
         .zIndex(selected ? 1 : 0)
     }
@@ -755,8 +793,8 @@ struct WorkspaceBar: View {
                 if summary.hasDot { WorkspaceStatusDot(summary: summary) }
             }
             .padding(.leading, 5).padding(.trailing, 9).frame(height: 26)
-            .background(selected ? Color.primary.opacity(0.08) : .clear, in: Capsule())
-            .contentShape(Capsule())
+            .background(selected ? Color.primary.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
         .help([summary.name, summary.detail, number <= 9 ? "⌃⌘\(number)" : nil].compactMap { $0 }.joined(separator: " · "))
@@ -905,5 +943,63 @@ struct WorkspaceMark: View {
             .shadow(color: .black.opacity(active ? (dark ? 0.45 : 0.18) : 0), radius: active ? size * 0.14 : 0, y: active ? size * 0.06 : 0)
             .animation(.snappy(duration: 0.18), value: active)
             .accessibilityHidden(true)
+    }
+}
+
+/// Tab widths for the strip. Tabs always fill the room they have: they share it equally down to
+/// 96pt; below that the selected tab keeps 160pt with its title and the rest split what is left,
+/// icon-only, down to 40pt each; only past that does the strip scroll.
+struct TabStripLayout {
+    static let minimum: CGFloat = 96, maximum: CGFloat = 200, icon: CGFloat = 40, selectedCompact: CGFloat = 160
+    let widths: [CGFloat]
+    let compact: Bool
+    let available: CGFloat
+
+    init(count: Int, selected: Int?, available: CGFloat) {
+        self.available = available
+        let fair = available / CGFloat(max(1, count))
+        compact = count > 1 && fair < Self.minimum
+        guard compact else {
+            widths = Array(repeating: min(Self.maximum, available, fair), count: count)
+            return
+        }
+        guard let selected else {
+            widths = Array(repeating: max(Self.icon, fair), count: count)
+            return
+        }
+        let chosen = min(Self.selectedCompact, available)
+        let rest = max(Self.icon, (available - chosen) / CGFloat(count - 1))
+        widths = (0..<count).map { $0 == selected ? chosen : rest }
+    }
+
+    var scrolls: Bool { widths.reduce(0, +) > available + 0.5 }
+
+    /// Index of the tab whose slot contains strip-relative `x`, clamped to the ends.
+    func slot(at x: CGFloat) -> Int? {
+        guard !widths.isEmpty else { return nil }
+        var edge: CGFloat = 0
+        for (index, width) in widths.enumerated() {
+            edge += width
+            if x < edge { return index }
+        }
+        return widths.count - 1
+    }
+
+}
+
+private struct TabStripOffset: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+/// Mask that fades the scrolling strip at an edge with more tabs beyond it.
+private struct TabStripFade: View {
+    let leading: Bool, trailing: Bool
+    var body: some View {
+        HStack(spacing: 0) {
+            if leading { LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: 20) }
+            Rectangle()
+            if trailing { LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: 20) }
+        }
     }
 }

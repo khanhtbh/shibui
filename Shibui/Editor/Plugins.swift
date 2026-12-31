@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 protocol LanguagePlugin: Sendable {
     var id: SourceLanguage { get }
@@ -66,15 +67,39 @@ struct FilePreviewPlugin: PreviewPlugin {
 struct MarkdownPreviewPlugin: PreviewPlugin {
     let id = "builtin.markdown"
     let languages: Set<SourceLanguage> = [.markdown]
-    let summary = "Markdown + Mermaid · Offline rendering; scripts, images and links are disabled."
+    let summary = "Markdown + Mermaid · Offline rendering; scripts, remote images and links are disabled."
     func render(_ request: PreviewRequest) async throws -> PreviewOutput {
         try Task.checkCancellation()
-        return .markdown(request.source)
+        return .markdown(Self.inlineImages(request.source, file: request.fileURL))
     }
 
+    /// Local images under the document's folder become data URIs; the renderer only accepts data: images.
+    /// ponytail: `![alt](path)` only — no titles, `<img src>` or reference-style links; add when needed.
+    static func inlineImages(_ source: String, file: URL?) -> String {
+        guard let file, let regex = try? NSRegularExpression(pattern: #"!\[([^\]]*)\]\(<?([^)\s>]+)>?\)"#) else { return source }
+        let root = file.deletingLastPathComponent().standardizedFileURL
+        let text = source as NSString
+        var result = ""
+        var end = 0
+        for match in regex.matches(in: source, range: NSRange(location: 0, length: text.length)) {
+            result += text.substring(with: NSRange(location: end, length: match.range.location - end))
+            let raw = text.substring(with: match.range(at: 2))
+            let path = raw.removingPercentEncoding ?? raw
+            let url = root.appendingPathComponent(path).standardizedFileURL
+            if !path.hasPrefix("/"), !path.contains(":"), url.path.hasPrefix(root.path + "/"),
+               let type = UTType(filenameExtension: url.pathExtension), type.conforms(to: .image), let mime = type.preferredMIMEType,
+               let data = try? Data(contentsOf: url), data.count <= 20_000_000 {
+                result += "![" + text.substring(with: match.range(at: 1)) + "](data:" + mime + ";base64," + data.base64EncodedString() + ")"
+            } else {
+                result += text.substring(with: match.range)
+            }
+            end = match.range.location + match.range.length
+        }
+        return result + text.substring(from: end)
     }
+}
 
-    struct HTMLPreviewPlugin: PreviewPlugin {
+struct HTMLPreviewPlugin: PreviewPlugin {
         let id = "builtin.html"
         let languages: Set<SourceLanguage> = [.html, .svg]
             let summary = "HTML / SVG · Scripts require explicit consent. Network and local-file access are blocked."

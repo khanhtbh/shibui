@@ -1,7 +1,7 @@
 import AppKit
 
-// Original artwork: a light browser-style editor card with a code caret on a
-// translucent lavender shell, echoing Shibui's tab-and-card workspace.
+// Original artwork following the workflow: a frosted lavender shell with a rail of workspace
+// marks (one active), an editor card behind, and a terminal card in front with a prompt and caret.
 let output = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
 
@@ -18,33 +18,49 @@ func render(_ pixels: Int) throws -> Data {
     transform.scale(by: CGFloat(pixels) / 1024)
     transform.concat()
 
-    let tile = NSBezierPath(roundedRect: NSRect(x: 56, y: 56, width: 912, height: 912), xRadius: 220, yRadius: 220)
-    NSGradient(starting: NSColor(srgbRed: 0.99, green: 0.995, blue: 1.0, alpha: 1), ending: NSColor(srgbRed: 0.78, green: 0.82, blue: 0.98, alpha: 1))!.draw(in: tile, angle: 48)
-    NSColor(srgbRed: 0.43, green: 0.45, blue: 0.78, alpha: 0.45).setStroke()
-    tile.lineWidth = 5
-    tile.stroke()
+    func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> NSColor { NSColor(srgbRed: r, green: g, blue: b, alpha: a) }
+    func rounded(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: CGFloat) -> NSBezierPath {
+        NSBezierPath(roundedRect: NSRect(x: x, y: y, width: w, height: h), xRadius: r, yRadius: r)
+    }
+    func shadowed(_ blur: CGFloat, _ dy: CGFloat, _ alpha: CGFloat, _ draw: () -> Void) {
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowBlurRadius = blur; shadow.shadowOffset = NSSize(width: 0, height: -dy)
+        shadow.shadowColor = rgb(0.16, 0.14, 0.40, alpha); shadow.set()
+        draw()
+        NSGraphicsContext.restoreGraphicsState()
+    }
 
-    // Raised editor card and browser tab echo the workspace's main surfaces.
-    let card = NSBezierPath(roundedRect: NSRect(x: 150, y: 190, width: 724, height: 640), xRadius: 96, yRadius: 96)
-    NSColor.white.withAlphaComponent(0.92).setFill(); card.fill()
-    NSColor(srgbRed: 0.45, green: 0.47, blue: 0.78, alpha: 0.28).setStroke()
-    card.lineWidth = 4; card.stroke()
-    let tab = NSBezierPath(roundedRect: NSRect(x: 270, y: 760, width: 350, height: 116), xRadius: 42, yRadius: 42)
-    NSColor.white.withAlphaComponent(0.96).setFill(); tab.fill()
-    let tabDot = NSBezierPath(ovalIn: NSRect(x: 310, y: 798, width: 28, height: 28))
-    NSColor(srgbRed: 0.43, green: 0.38, blue: 0.82, alpha: 1).setFill(); tabDot.fill()
+    // Shell: the frosted, theme-tinted window backdrop.
+    let tile = rounded(100, 100, 824, 824, 185)
+    shadowed(28, 12, 0.30) { rgb(0.9, 0.9, 1).setFill(); tile.fill() }
+    NSGradient(starting: rgb(0.97, 0.97, 1.0), ending: rgb(0.76, 0.78, 0.96))!.draw(in: tile, angle: -70)
+    rgb(1, 1, 1, 0.7).setStroke(); tile.lineWidth = 4; tile.stroke()
 
-    let marks = NSBezierPath()
-    marks.lineWidth = 58
-    marks.lineCapStyle = .round
-    marks.lineJoinStyle = .round
-    marks.move(to: NSPoint(x: 350, y: 610)); marks.line(to: NSPoint(x: 270, y: 510)); marks.line(to: NSPoint(x: 350, y: 410))
-    marks.move(to: NSPoint(x: 674, y: 610)); marks.line(to: NSPoint(x: 754, y: 510)); marks.line(to: NSPoint(x: 674, y: 410))
-    NSColor(srgbRed: 0.22, green: 0.20, blue: 0.58, alpha: 1).setStroke(); marks.stroke()
-    let caret = NSBezierPath()
-    caret.lineWidth = 54; caret.lineCapStyle = .round
-    caret.move(to: NSPoint(x: 570, y: 690)); caret.line(to: NSPoint(x: 454, y: 330))
-    NSColor(srgbRed: 0.29, green: 0.46, blue: 0.88, alpha: 1).setStroke(); caret.stroke()
+    // Workspace rail: three marks, the active one solid accent.
+    for (i, active) in [true, false, false].enumerated() {
+        let mark = rounded(160, 724 - CGFloat(i) * 112, 84, 84, 26)
+        if active { shadowed(10, 4, 0.25) { rgb(0.36, 0.34, 0.80).setFill(); mark.fill() } }
+        else { rgb(0.36, 0.34, 0.80, 0.20).setFill(); mark.fill() }
+    }
+
+    // Editor card behind: light, with code lines.
+    let editor = rounded(300, 380, 560, 470, 64)
+    shadowed(18, 8, 0.18) { rgb(1, 1, 1, 0.94).setFill(); editor.fill() }
+    for (i, width) in [300, 220, 360, 180].enumerated() {
+        let line = rounded(360 + (i == 1 || i == 2 ? 50 : 0), 770 - CGFloat(i) * 52, CGFloat(width), 22, 11)
+        rgb(0.36, 0.34, 0.80, i == 0 ? 0.55 : 0.22).setFill(); line.fill()
+    }
+
+    // Terminal card in front: dark, with a prompt chevron and a block caret.
+    let terminal = rounded(260, 170, 560, 400, 64)
+    shadowed(30, 14, 0.40) { rgb(0.13, 0.12, 0.24).setFill(); terminal.fill() }
+    rgb(1, 1, 1, 0.10).setStroke(); terminal.lineWidth = 3; terminal.stroke()
+    let prompt = NSBezierPath()
+    prompt.lineWidth = 46; prompt.lineCapStyle = .round; prompt.lineJoinStyle = .round
+    prompt.move(to: NSPoint(x: 350, y: 450)); prompt.line(to: NSPoint(x: 440, y: 370)); prompt.line(to: NSPoint(x: 350, y: 290))
+    rgb(0.62, 0.66, 1.0).setStroke(); prompt.stroke()
+    rgb(0.93, 0.93, 1.0).setFill(); rounded(500, 270, 150, 46, 14).fill()
 
     context.flushGraphics()
     NSGraphicsContext.restoreGraphicsState()

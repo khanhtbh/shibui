@@ -319,10 +319,18 @@ struct WorkspaceCommands: Commands {
                 .disabled(workspace?.cardCovered == true || workspace?.currentDocument == nil)
         }
         CommandGroup(replacing: .windowArrangement) {
-            Button(workspace?.currentTab == nil ? "Close Window" : "Close Tab") {
-                if let workspace, let tab = workspace.currentTab { workspace.close(tab) }
+            Button(workspace?.currentTab == nil ? "Close Window" : {
+                if case .terminal(let terminal) = workspace?.currentTab, !terminal.splits.isEmpty { return "Close Pane" }
+                return "Close Tab"
+            }()) {
+                if let workspace, case .terminal(let terminal) = workspace.currentTab { Task { await workspace.closeFocusedPane(terminal) } }
+                else if let workspace, let tab = workspace.currentTab { workspace.close(tab) }
                 else { NSApp.keyWindow?.performClose(nil) }
             }.keyboardShortcut("w").disabled(workspace == nil)
+            Button("Show Next Tab") { workspace?.cycleTab(by: 1) }
+                .keyboardShortcut(.tab, modifiers: .control).disabled((workspace?.tabs.count ?? 0) < 2)
+            Button("Show Previous Tab") { workspace?.cycleTab(by: -1) }
+                .keyboardShortcut(.tab, modifiers: [.control, .shift]).disabled((workspace?.tabs.count ?? 0) < 2)
         }
         CommandGroup(after: .sidebar) {
                         Button(workspacesRail ? "Expand Workspaces Sidebar" : "Fold Workspaces Sidebar") { workspacesRail.toggle() }
@@ -406,7 +414,7 @@ Button("Quick Open…") { workspace?.quickOpenVisible = true }.keyboardShortcut(
     }
 }
 
-/// Up to four recent folders and files, for the empty editor and the empty navigator.
+/// The empty card: workflow actions for this workspace, then recent folders and files.
 struct WelcomeView: View {
     let workspace: Workspace
     @Environment(\.openWindow) private var openWindow
@@ -422,28 +430,32 @@ struct WelcomeView: View {
 
     private var hasFolder: Bool { workspace.folderURL != nil }
 
-    /// Starting a project vs. getting around inside one: the actions follow what is actually open.
+    /// The workflow in order: open a workspace, run a shell or agent in it, then review what changed.
     private var actions: [Action] {
-        if hasFolder {
+        let terminal = Action(id: "terminal", icon: "apple.terminal", title: "New Terminal", keys: ["⌃", "⇧", "`"]) { workspace.openTerminal() }
+        guard hasFolder else {
             return [
-                Action(id: "quick", icon: "magnifyingglass", title: "Go to File", keys: ["⌘", "P"]) { workspace.quickOpenVisible = true },
-                Action(id: "search", icon: "text.magnifyingglass", title: "Search in Folder", keys: ["⌘", "⇧", "F"]) { workspace.searchVisible = true },
-                Action(id: "new", icon: "square.and.pencil", title: "New File", keys: ["⌘", "N"]) { workspace.newDocument() }
+                Action(id: "folder", icon: "folder.badge.plus", title: "Open Folder as Workspace", keys: ["⌥", "⌘", "O"]) { workspace.openFolder() },
+                terminal,
+                Action(id: "file", icon: "doc", title: "Open File", keys: ["⌘", "O"]) { workspace.openFile() }
             ]
         }
-        return [
-            Action(id: "folder", icon: "folder", title: "Open Folder", keys: ["⌘", "⌥", "O"]) { workspace.openFolder() },
-            Action(id: "file", icon: "doc", title: "Open File", keys: ["⌘", "O"]) { workspace.openFile() },
-            Action(id: "new", icon: "square.and.pencil", title: "New File", keys: ["⌘", "N"]) { workspace.newDocument() }
-        ]
+        var list = [terminal,
+                    Action(id: "quick", icon: "magnifyingglass", title: "Go to File", keys: ["⌘", "P"]) { workspace.quickOpenVisible = true },
+                    Action(id: "search", icon: "text.magnifyingglass", title: "Search in Folder", keys: ["⌘", "⇧", "F"]) { workspace.searchVisible = true }]
+        let changed = workspace.git.changedFiles.count
+        if changed > 0 {
+            list.append(Action(id: "changes", icon: "plusminus", title: "Review \(changed) Changed File\(changed == 1 ? "" : "s")", keys: ["⌃", "⇧", "G"]) { workspace.openChanges() })
+        }
+        return list
     }
 
-    /// Five lines at most. With a folder open only files make sense; otherwise up to three
-    /// folders first, and files fill what is left.
+    /// Five lines at most. Without a folder, recent folders are workspaces to resume, so they
+    /// come first; with one, only files make sense.
     private var recents: [(url: URL, isFolder: Bool)] {
         let limit = 5
         guard !hasFolder else { return store.files.prefix(limit).map { (url: $0, isFolder: false) } }
-        let folders = store.folders.prefix(3).map { (url: $0, isFolder: true) }
+        let folders = store.folders.prefix(4).map { (url: $0, isFolder: true) }
         let files = store.files.prefix(limit - folders.count).map { (url: $0, isFolder: false) }
         return folders + files
     }
@@ -456,7 +468,7 @@ struct WelcomeView: View {
             }
             if !recents.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("RECENT").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
+                    Text(hasFolder ? "RECENT FILES" : "RESUME").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
                         .padding(.horizontal, 10).padding(.bottom, 4)
                     ForEach(recents, id: \.url) { item in
                         WelcomeRow(icon: nil, title: item.url.lastPathComponent, detail: Self.location(item.url), leading: AnyView(
@@ -477,19 +489,14 @@ struct WelcomeView: View {
 
     private var header: some View {
         VStack(spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.tint.opacity(0.14))
-                RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.tint.opacity(0.25), lineWidth: 1)
-                Image(systemName: hasFolder ? "folder" : "chevron.left.forwardslash.chevron.right")
-                    .font(.system(size: 24, weight: .medium)).foregroundStyle(.tint)
-            }
-            .frame(width: 60, height: 60).accessibilityHidden(true)
+            Image(nsImage: NSApp.applicationIconImage).resizable()
+                .frame(width: 64, height: 64).accessibilityHidden(true)
             VStack(spacing: 5) {
                 Text(hasFolder ? workspace.projectName : "Shibui").font(.system(size: 20, weight: .semibold)).lineLimit(1)
                 if let branch = workspace.git.branchLabel, hasFolder {
                     Label(branch, systemImage: "arrow.triangle.branch").font(.system(size: 12)).foregroundStyle(.secondary)
                 } else {
-                    Text(hasFolder ? "Pick a file to start." : "Read and edit code, quietly.")
+                    Text(hasFolder ? "Start a terminal or pick a file." : "Open a folder, run your tools, read the code.")
                         .font(.system(size: 13)).foregroundStyle(.secondary)
                 }
             }

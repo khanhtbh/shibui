@@ -124,27 +124,49 @@ struct TerminalTests {
         #expect(!right.isRunning && !model.visible)
     }
 
-    @Test func cmdWCloseTerminalTabClosesAllPanesWithOneConfirmation() async throws {
+    @Test func cmdWClosesFocusedPaneAndTabCloseClosesAllPanes() async throws {
         let workspace = Workspace()
         let fixture = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: fixture) }
         let model = workspace.terminals
-        try model.addTerminal(directory: fixture, executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["30"])
+        let sleep = URL(fileURLWithPath: "/bin/sleep")
+        try model.addTerminal(directory: fixture, executable: sleep, arguments: ["30"])
         let tab = try #require(model.selectedTab)
         workspace.select(tab)
-        let sole = tab.session
-        try model.addSplit(to: tab, executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["30"], direction: .right)
+        let first = tab.session
+        try model.addSplit(to: tab, executable: sleep, arguments: ["30"], direction: .right)
+        try model.addSplit(to: tab, executable: sleep, arguments: ["30"], direction: .right)
+        let focused = try #require(tab.splits.last?.session)
+        tab.requestFocus(focused)
+        // cmd+w closes only the focused pane; the tab stays.
+        #expect(await workspace.closeFocusedPane(tab, confirmed: true))
+        #expect(!focused.isRunning && first.isRunning && tab.splits.count == 1 && workspace.tabs.count == 1)
+        // The tab's close button closes every remaining pane with one confirmation.
         let second = try #require(tab.splits.last?.session)
-        tab.requestFocus(second)
-        #expect(tab.focusedSession === second)
-        #expect(tab.splits.count == 1)
-        // cmd+w on a split terminal tab closes every pane in that tab, not only the focused pane.
         #expect(await workspace.closeTerminalTab(tab, confirmed: true))
         #expect(model.tabs.isEmpty && workspace.tabs.isEmpty && !model.visible)
-        #expect(!sole.isRunning && !second.isRunning)
+        #expect(!first.isRunning && !second.isRunning)
+        // cmd+w on a single-pane tab closes the tab.
+        try model.addTerminal(directory: fixture, executable: sleep, arguments: ["30"])
+        let solo = try #require(model.selectedTab)
+        workspace.select(solo)
+        #expect(await workspace.closeFocusedPane(solo, confirmed: true))
+        #expect(model.tabs.isEmpty && workspace.tabs.isEmpty)
     }
 
+    @Test func controlTabCyclesTabsAndWraps() async throws {
+        let workspace = Workspace()
+        let model = workspace.terminals
+        let sleep = URL(fileURLWithPath: "/bin/sleep")
+        for _ in 0..<3 { try model.addTerminal(directory: directory, executable: sleep, arguments: ["30"]); workspace.select(try #require(model.selectedTab)) }
+        let ids = workspace.tabs.map(\.id)
+        #expect(ids.count == 3 && workspace.selectedTabID == ids[2])
+        workspace.cycleTab(by: 1); #expect(workspace.selectedTabID == ids[0])
+        workspace.cycleTab(by: 1); #expect(workspace.selectedTabID == ids[1])
+        workspace.cycleTab(by: -1); workspace.cycleTab(by: -1); #expect(workspace.selectedTabID == ids[2])
+        #expect(await model.closeAll())
+    }
 
     @Test func unifiedTabsPreserveSelectionAcrossMovesAndPins() async throws {
         let workspace = Workspace()

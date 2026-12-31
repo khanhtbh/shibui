@@ -114,11 +114,6 @@ struct ExplorerPane: View {
                     }
                 }.font(.system(size: 12)).padding(.horizontal, 10)
             }
-            HStack {
-                SettingsLink { Image(systemName: "gearshape") }.buttonStyle(.plain).help("Settings")
-                Spacer()
-                Text("\(workspace.documents.count) open").font(.caption2)
-            }.foregroundStyle(.secondary).padding(14)
         }
         .onChange(of: workspace.projectName) { query = ""; expanded.removeAll() }
         // SwiftUI's contextMenu reports neither opening nor its target: note the hovered row on
@@ -248,8 +243,8 @@ struct ExplorerPane: View {
     }
 
     private func fileRow(_ node: ProjectNode) -> some View {
-        Button { if let url = node.url { workspace.load(url) } } label: {
-            HStack(spacing: 7) {
+        let open = { if let url = node.url { workspace.load(url) } }
+        return HStack(spacing: 7) {
                 FileTypeIcon(url: node.url)
                 Text(node.name).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
@@ -258,7 +253,10 @@ struct ExplorerPane: View {
                 .modifier(ShellFill(level: .selected, visible: node.url != nil && node.url == workspace.fileURL))
                 .overlay { if menuTarget == node.id { MenuTargetRing() } }
                 .contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(node.url == nil).help(node.url?.path ?? node.name)
+                .overlay(DoubleClickArea(action: open))
+                .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+                .accessibilityHint("Open file").accessibilityAction { open() }
+                .help(node.url?.path ?? node.name)
             .onHover { hover(node.id, $0) }
             .contextMenu {
                 if let url = node.url {

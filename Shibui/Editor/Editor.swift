@@ -665,6 +665,9 @@ struct SwiftEditor: NSViewRepresentable {
         view.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
         view.textContainerInset = CodeInsets.source
         view.textContainer?.lineFragmentPadding = 0
+        // Lay out only what is on screen (plus what AppKit fills in idle time) instead of the whole
+        // file before the first frame: glyph generation for every line dominated opening big files.
+        view.layoutManager?.allowsNonContiguousLayout = true
         view.autoresizingMask = [.width]
         view.isVerticallyResizable = true
         view.isHorizontallyResizable = false

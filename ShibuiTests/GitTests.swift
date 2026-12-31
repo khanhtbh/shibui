@@ -205,6 +205,22 @@ struct GitTests {
         #expect(model.unavailable)
     }
 
+    @Test @MainActor func gitInitInAPlainFolderIsPickedUpOnRefresh() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("a.txt")
+        try "one\n".write(to: file, atomically: true, encoding: .utf8)
+        let model = GitModel()
+        model.reset(folder: folder)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(model.branchLabel == nil)
+        _ = try Git.runBlocking(["init", "-q"], in: folder, allowed: [0], timeout: 10, limit: 100_000)
+        model.refresh(documents: [])
+        for _ in 0..<100 where model.state(of: file) != .untracked { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(model.state(of: file) == .untracked)
+    }
+
     @Test @MainActor func aCommitMadeOutsideTheAppRefreshesStatusAndMarks() async throws {
         guard let repo = try makeRepository() else { return }
         defer { try? FileManager.default.removeItem(at: repo) }

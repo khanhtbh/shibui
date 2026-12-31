@@ -1506,3 +1506,32 @@ private final class HitCounter: @unchecked Sendable {
     await host.close(first) // the window always keeps one workspace
     #expect(host.all.count == 1 && host.active !== first && first.host === host)
 }
+
+@Test func markdownInlinesLocalImagesOnly() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder.appendingPathComponent("img"), withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try Data([1, 2, 3]).write(to: folder.appendingPathComponent("img/a b.png"))
+    try Data([4]).write(to: folder.deletingLastPathComponent().appendingPathComponent("outside.png"))
+    let out = MarkdownPreviewPlugin.inlineImages("![x](img/a%20b.png) ![y](../outside.png) ![z](https://e.com/z.png)",
+                                                 file: folder.appendingPathComponent("README.md"))
+    #expect(out == "![x](data:image/png;base64,AQID) ![y](../outside.png) ![z](https://e.com/z.png)")
+}
+
+struct TabStripLayoutTests {
+    @Test func shrinksThenGoesIconOnlyThenScrolls() {
+        let roomy = TabStripLayout(count: 3, selected: 0, available: 900)
+        #expect(roomy.widths == [200, 200, 200]); #expect(!roomy.compact); #expect(!roomy.scrolls)
+        let shared = TabStripLayout(count: 5, selected: 0, available: 600)
+        #expect(shared.widths == Array(repeating: 120, count: 5)); #expect(!shared.scrolls)
+        let icons = TabStripLayout(count: 8, selected: 2, available: 600)
+        #expect(icons.compact); #expect(icons.widths[2] == 160); #expect(!icons.scrolls)
+        // Icon tabs take the leftover room rather than leaving a gap at the end of the strip.
+        #expect(abs(icons.widths.reduce(0, +) - 600) < 0.01); #expect(icons.widths[0] > 40)
+        let many = TabStripLayout(count: 30, selected: 29, available: 600)
+        #expect(many.scrolls)
+        #expect(icons.slot(at: 130) == 2); #expect(icons.slot(at: 5000) == 7); #expect(icons.slot(at: -3) == 0)
+    }
+}
+
+
